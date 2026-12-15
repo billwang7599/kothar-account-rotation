@@ -51,16 +51,14 @@ export function createAccountRotation(now = () => Date.now()): Extension {
   return {
     // The id stays from when it only rotated accounts, so saved settings keep working.
     id: 'account-rotation',
-    name: 'Usage limits',
-    summary: 'What happens at a usage limit',
+    name: 'Account switching',
+    summary: 'Carry on on another account at a usage limit',
     docs: 'https://kothar.sh/docs/extensions/usage-limits/',
     description:
       'What happens when a turn hits its usage limit. With Switch automatically on, it carries on: on the engine’s ' +
       'next saved account, then on the next model in the chat’s list that runs on another engine. What hit its limit ' +
       'is skipped until it resets.',
     enabledByDefault: true,
-    // Part of Kothar: always on, with no switch. Switching on its own is the setting below, off by default.
-    alwaysOn: true,
     settings: [
       {
         key: SWITCH,

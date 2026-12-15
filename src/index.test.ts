@@ -96,8 +96,8 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
   return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, act, garage, core }
 }
 
-it('is always on, switches only once asked to, with a page of saved accounts in place of a box of typed names', () => {
-  expect(rotation.alwaysOn).toBe(true)
+it('switches only once asked to, with a page of saved accounts in place of a box of typed names', () => {
+  expect(rotation.alwaysOn).toBeUndefined()
   // Switch automatically, off by default; inside it, whether to move on to another engine once every account is used
   // up, on unless turned off.
   expect(rotation.settings).toEqual([
@@ -196,7 +196,7 @@ it('rotates only through the accounts on in its page, in that order', async () =
 })
 
 it('keeps the names typed in its old box as the rotation, once', async () => {
-  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: false, accounts: 'c\nNobody\nA' } } })
+  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, accounts: 'c\nNobody\nA' } } })
   await until(() => t.page().includes('"text":"1. C"'))
   expect(t.page()).toContain('"text":"2. A"')
   expect(t.page()).toContain('"label":"Rotate through B","value":"off"')
