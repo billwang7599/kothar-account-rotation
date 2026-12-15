@@ -195,8 +195,14 @@ it('rotates only through the accounts on in its page, in that order', async () =
   expect(t.used).toEqual(['default', 'c', 'c', 'a'])
 })
 
+it('turning it on is only that: an old saved switch never turns Switch automatically on', () => {
+  // Installed from the Marketplace, its own switch is saved as enabled: true, as the old one was.
+  expect(rotation.migrateSettings!({ enabled: true }, 0, {})).toEqual({ enabled: true })
+  expect(rotation.migrateSettings!({ enabled: true, accounts: 'A' }, 1, {})).toEqual({ enabled: true })
+})
+
 it('keeps the names typed in its old box as the rotation, once', async () => {
-  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, accounts: 'c\nNobody\nA' } } })
+  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, [SWITCH]: true, accounts: 'c\nNobody\nA' } } })
   await until(() => t.page().includes('"text":"1. C"'))
   expect(t.page()).toContain('"text":"2. A"')
   expect(t.page()).toContain('"label":"Rotate through B","value":"off"')

@@ -81,11 +81,11 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       { id: 'moved', label: 'Sent to carry on after moving to another engine', text: MOVED_PROMPT, where: 'message' },
     ],
     settingsVersion: 2,
-    migrateSettings(saved, from) {
+    migrateSettings(saved) {
       if (typeof saved.accounts === 'string') typedNames = saved.accounts
       const { accounts: _typed, ...rest } = saved
-      // 2: the extension's own switch became Switch automatically, so whoever had it on keeps switching.
-      if (from < 2 && saved.enabled === true && rest[SWITCH] === undefined) rest[SWITCH] = true
+      // 2: the extension's own switch became Switch automatically. Whoever had it on was moved over while this came with
+      // Kothar; installed from the Marketplace, turning it on is only that, and Switch automatically stays off until set.
       return rest
     },
     onStart({ host }) {
