@@ -2,7 +2,17 @@
 
 The Account switching extension for [Kothar](https://github.com/billwang7599/kothar), a desktop app for running coding agents.
 
-At a usage limit, a turn carries on on the engine’s next saved account, then on the next model in the chat’s list that runs on another engine. Off by default.
+At a usage limit, a turn carries on on the engine’s next saved account, then on the next model in the chat’s list
+that runs on another engine. Turning it on is all it takes: there's no second switch.
+
+## Settings
+
+- **The accounts to rotate through,** in order, on its Settings page. Every signed-in account takes part unless you turn
+  it off there.
+- **Then move to the next model in the list** (on by default): once every account on an engine has hit its limit, carry
+  on on the next model in Settings → Engines → Models that runs on another engine, until the limit resets.
+
+To let a usage limit stop the turn instead, turn the extension off.
 
 ## Installing it
 

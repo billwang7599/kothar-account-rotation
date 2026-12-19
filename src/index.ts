@@ -22,8 +22,9 @@ const promptOf = (host: { prompt?: (id: string) => string } | undefined, id: str
 // could switch, the limit's own line (with its reset time) stays, and the note beside it is a plain one.
 const PAST_LIMIT = { replacesError: true }
 
-// The setting that turns switching on: off, a limit stops the turn as it would without Kothar.
-export const SWITCH = 'switch'
+// The old "Switch automatically" setting's key. Turning the extension on is what turns switching on now, so a value
+// saved under it is dropped as settings migrate (settingsVersion 3).
+export const OLD_SWITCH = 'switch'
 
 // How long an account counts as limited when its engine doesn't say when the limit resets.
 export const UNKNOWN_RESET_MS = 60 * 60_000
@@ -55,21 +56,13 @@ export function createAccountRotation(now = () => Date.now()): Extension {
     summary: 'Carry on on another account at a usage limit',
     docs: 'https://kothar.sh/docs/extensions/usage-limits/',
     description:
-      'What happens when a turn hits its usage limit. With Switch automatically on, it carries on: on the engine’s ' +
-      'next saved account, then on the next model in the chat’s list that runs on another engine. What hit its limit ' +
-      'is skipped until it resets.',
+      'When a turn hits its usage limit, it carries on: on the engine’s next saved account, then on the next model in ' +
+      'the chat’s list that runs on another engine. What hit its limit is skipped until it resets. Turn the extension ' +
+      'off to let a limit stop the turn.',
     enabledByDefault: true,
     settings: [
       {
-        key: SWITCH,
-        type: 'boolean',
-        label: 'Switch automatically',
-        description: 'At a usage limit, carry on on the next account you picked below. Off, a turn that hits a limit stops.',
-        default: false,
-      },
-      {
         key: 'nextModel',
-        under: SWITCH,
         type: 'boolean',
         label: 'Then move to the next model in the list',
         description: 'Once every account on an engine is used up, until its limit resets (Settings → Engines → Models).',
@@ -80,12 +73,12 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       { id: 'continue', label: 'Sent to carry on after switching accounts', text: CONTINUE_PROMPT, where: 'message' },
       { id: 'moved', label: 'Sent to carry on after moving to another engine', text: MOVED_PROMPT, where: 'message' },
     ],
-    settingsVersion: 2,
+    settingsVersion: 3,
     migrateSettings(saved) {
       if (typeof saved.accounts === 'string') typedNames = saved.accounts
-      const { accounts: _typed, ...rest } = saved
-      // 2: the extension's own switch became Switch automatically. Whoever had it on was moved over while this came with
-      // Kothar; installed from the Marketplace, turning it on is only that, and Switch automatically stays off until set.
+      // 2: the typed names box became a page of saved accounts. 3: Switch automatically is gone: an extension whose only
+      // job is switching switches once it's on, so its old value, on or off, is dropped. Everything else stays.
+      const { accounts: _typed, [OLD_SWITCH]: _switch, ...rest } = saved
       return rest
     },
     onStart({ host }) {
@@ -95,17 +88,15 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       render: ({ host }) => (adopt(host), rotationView(host)),
       onAction: (action, { host }) => (adopt(host), rotationAction(host, action)),
     },
-    // Off, a limit is left to the engine as it would be without Kothar: the turn isn't stopped for it.
-    watchesLimits: ({ values }) => values[SWITCH] === true,
+    // On, it reacts to every limit; turned off, Kothar doesn't call it and a limit stops the turn as without it.
     onLimitReached({ account: limitedId, ...limit }, { host, values }) {
       adopt(host)
-      if (values[SWITCH] !== true) return
       const at = now()
       const resets = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
       const resetAt = Number.isFinite(resets) ? resets : at + UNKNOWN_RESET_MS
       const chatId = limit.chat.id
       // Every account is used up (or the engine keeps none): carry on on another engine in the chat's model list, if
-      // the switch is on and one can run. False leaves the chat as it is, so the limit shows.
+      // Then move to the next model is on and one can run. False leaves the chat as it is, so the limit shows.
       const moveOn = (until: number) => {
         if (values.nextModel === false || typeof host.skipEngine !== 'function') return false
         host.skipEngine(limit.engine, new Date(until).toISOString())

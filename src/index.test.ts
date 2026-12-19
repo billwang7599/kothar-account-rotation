@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,7 @@ import type { Adapter, CoreMessage, SessionOptions } from '@kothar/core/shared'
 import { resetWords } from '@kothar/core/shared'
 import type { ExtensionAction } from '@kothar/extension-api'
 import { sandboxingMachine } from '@kothar/core/test-machine'
-import rotation, { CONTINUE_PROMPT, createAccountRotation, MOVED_PROMPT, providerOf, SWITCH, UNKNOWN_RESET_MS } from './index.ts'
+import rotation, { CONTINUE_PROMPT, createAccountRotation, MOVED_PROMPT, OLD_SWITCH, providerOf, UNKNOWN_RESET_MS } from './index.ts'
 import { until } from '@kothar/core/test-wait'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -75,7 +75,6 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     return JSON.stringify(last?.type === 'extension.updated' ? last.extension.settingsView?.view : undefined)
   }
   const act = (action: ExtensionAction) => handle({ type: 'extension.settingsView.action', extensionId: 'account-rotation', action })
-  handle({ type: 'extension.setValue', extensionId: 'account-rotation', key: SWITCH, value: true })
   handle({ type: 'chat.create', name: 'Space' })
   const chatId = core.chats().find((c) => c.name === 'Space')!.id
   const chat = () => core.chats().find((c) => c.id === chatId)!
@@ -96,14 +95,12 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
   return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, act, garage, core }
 }
 
-it('switches only once asked to, with a page of saved accounts in place of a box of typed names', () => {
+it('has one setting, with a page of saved accounts in place of a box of typed names', () => {
   expect(rotation.alwaysOn).toBeUndefined()
-  // Switch automatically, off by default; inside it, whether to move on to another engine once every account is used
-  // up, on unless turned off.
-  expect(rotation.settings).toEqual([
-    expect.objectContaining({ key: SWITCH, type: 'boolean', default: false }),
-    expect.objectContaining({ key: 'nextModel', type: 'boolean', default: true, under: SWITCH }),
-  ])
+  // No Switch automatically: turning the extension on is what turns switching on. Its one setting is whether to move
+  // on to another engine once every account is used up, on unless turned off.
+  expect(rotation.settings).toEqual([expect.objectContaining({ key: 'nextModel', type: 'boolean', default: true })])
+  expect(rotation.settings![0]).not.toHaveProperty('under')
   expect(rotation.settingsView).toBeDefined()
 })
 
@@ -195,14 +192,41 @@ it('rotates only through the accounts on in its page, in that order', async () =
   expect(t.used).toEqual(['default', 'c', 'c', 'a'])
 })
 
-it('turning it on is only that: an old saved switch never turns Switch automatically on', () => {
-  // Installed from the Marketplace, its own switch is saved as enabled: true, as the old one was.
-  expect(rotation.migrateSettings!({ enabled: true }, 0, {})).toEqual({ enabled: true })
-  expect(rotation.migrateSettings!({ enabled: true, accounts: 'A' }, 1, {})).toEqual({ enabled: true })
+it('switches once the extension is on, with nothing else set', async () => {
+  // As installed from the Marketplace and turned on: only its own switch is saved. Before 1.1.0 this did nothing, as
+  // Switch automatically was off until set, and the limit stopped the turn.
+  const t = await start(['A'], [], { extensions: { 'account-rotation': { enabled: true } }, movedOutVersion: 99 })
+  t.limited.set('default', HOUR)
+  expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to A'])
+  expect(t.active()).toBe('a')
+  expect(t.used).toEqual(['default', 'a'])
+})
+
+it('drops an old Switch automatically value, on or off, and keeps everything else saved', () => {
+  const kept = { enabled: true, nextModel: false }
+  expect(rotation.migrateSettings!({ ...kept, [OLD_SWITCH]: false }, 2, {})).toEqual(kept)
+  expect(rotation.migrateSettings!({ ...kept, [OLD_SWITCH]: true }, 2, {})).toEqual(kept)
+  expect(rotation.migrateSettings!({ enabled: true, accounts: 'A', [OLD_SWITCH]: false }, 1, {})).toEqual({ enabled: true })
+  expect(rotation.migrateSettings!({}, 0, {})).toEqual({})
+  expect(rotation.migrateSettings!({ enabled: true }, 2, { spaceId: 's1' })).toEqual({ enabled: true })
+})
+
+it('switches after migrating settings saved with Switch automatically off, keeping Then move to the next model', async () => {
+  const t = await start(['A'], [], {
+    extensions: { 'account-rotation': { enabled: true, [OLD_SWITCH]: false, nextModel: false } },
+    extensionVersions: { 'account-rotation': 2 },
+    // Past Kothar's own move of it to the Marketplace, which would drop the saved switch as a fresh install has none.
+    movedOutVersion: 99,
+  })
+  t.limited.set('default', HOUR)
+  expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to A'])
+  const saved = JSON.parse(readFileSync(join(t.garage, 'settings.json'), 'utf8'))
+  expect(saved.extensions['account-rotation']).toEqual({ enabled: true, nextModel: false })
+  expect(saved.extensionVersions['account-rotation']).toBe(3)
 })
 
 it('keeps the names typed in its old box as the rotation, once', async () => {
-  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, [SWITCH]: true, accounts: 'c\nNobody\nA' } } })
+  const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, [OLD_SWITCH]: true, accounts: 'c\nNobody\nA' } } })
   await until(() => t.page().includes('"text":"1. C"'))
   expect(t.page()).toContain('"text":"2. A"')
   expect(t.page()).toContain('"label":"Rotate through B","value":"off"')
@@ -227,9 +251,9 @@ it('counts an account limited for an hour without a reset time, and says when no
   )
 })
 
-it('does nothing while Switch automatically is off', async () => {
+it('does nothing while the extension is off', async () => {
   const t = await start(['A'])
-  t.handle({ type: 'extension.setValue', extensionId: 'account-rotation', key: SWITCH, value: false })
+  t.handle({ type: 'extension.setEnabled', extensionId: 'account-rotation', enabled: false })
   t.limited.set('default', HOUR)
   expect(t.shown(await t.send('Go'))).toEqual(['> Go', 'Done'])
   expect(t.active()).toBe('default')
@@ -315,7 +339,7 @@ it('rotates only to accounts of the same provider, or ones whose provider is unk
   const hit = (account: string) =>
     extension.onLimitReached!(
       { engine: 'opencode', account, chat: { id: 'c1' }, message: 'Out of usage', output: false } as never,
-      { values: { accounts: '', [SWITCH]: true }, host } as never,
+      { values: { accounts: '' }, host } as never,
     )
   hit('oa-1')
   expect(used).toEqual(['oa-2'])
@@ -344,7 +368,7 @@ it('from an account whose provider is unknown, rotates only to others whose prov
   const hit = (account: string) =>
     extension.onLimitReached!(
       { engine: 'opencode', account, chat: { id: 'c1' }, message: 'Out of usage', output: false } as never,
-      { values: { accounts: '', [SWITCH]: true }, host } as never,
+      { values: { accounts: '' }, host } as never,
     )
   // The chat's model could be either provider's, so neither saved account is guessed at.
   hit('default')
@@ -380,7 +404,7 @@ function onDefault(chatModel?: string) {
     active = 'default'
     extension.onLimitReached!(
       { engine: 'opencode', account: 'default', ...(model && { model }), chat: { id: 'c1' }, message: 'Out of usage', output: false } as never,
-      { values: { accounts: '', [SWITCH]: true }, host } as never,
+      { values: { accounts: '' }, host } as never,
     )
   }
   return { used, notes, hit }
