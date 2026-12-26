@@ -81,5 +81,16 @@ export function openLimits(now: () => number) {
       }
       save(host)
     },
+    /** Forgets the account's limit, since a turn just ran on it. True if it still counted as limited. */
+    works(host: Storage, engine: string, account: string) {
+      load(host)
+      const accounts = limits.get(engine)
+      const until = accounts?.get(keyOf(account))
+      if (!accounts || until === undefined) return false
+      accounts.delete(keyOf(account))
+      if (!accounts.size) limits.delete(engine)
+      save(host)
+      return until > now()
+    },
   }
 }

@@ -6,6 +6,8 @@
   that's still used up. Only the times are saved, never your logins or email addresses.
 - On its Settings page, a long account name no longer pushes the account's switch onto a second line. Drag accounts into
   the order you want; with the keyboard, use ⌥↑ and ⌥↓.
+- If a limit lifts early, say because you upgraded your plan, the account is used again as soon as one turn finishes on
+  it. Before, it was skipped until the old reset time.
 
 ## 1.1.0
 

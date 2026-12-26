@@ -86,3 +86,19 @@ it('goes on when the times can’t be saved', () => {
   limits.limited(t.host, 'codex', 'account', NOW + HOUR)
   expect(limits.until(t.host, 'codex', 'account')).toBe(NOW + HOUR)
 })
+
+it('forgets the limit of an account that works again, for good', () => {
+  const t = hostWith()
+  const limits = t.open()
+  limits.limited(t.host, 'codex', 'a', NOW + HOUR)
+  limits.limited(t.host, 'codex', 'b', NOW + HOUR)
+  expect(t.open().works(t.host, 'codex', 'a')).toBe(true)
+  const next = t.open()
+  expect(['a', 'b'].map((id) => next.until(t.host, 'codex', id))).toEqual([0, NOW + HOUR])
+  // One that wasn't limited saves nothing.
+  t.storage.write = () => {
+    throw new Error('written')
+  }
+  expect(next.works(t.host, 'codex', 'a')).toBe(false)
+  expect(next.works(t.host, 'claude-code', 'a')).toBe(false)
+})

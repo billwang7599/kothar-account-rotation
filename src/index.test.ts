@@ -173,6 +173,88 @@ it('still skips an account that hit its limit before Kothar restarted, until it 
   expect(later.used).toEqual(['b', 'default'])
 })
 
+it('uses an account again once a turn finishes on it before its limit was due to reset, also after a restart', async () => {
+  const t = await start(['A'])
+  t.limited.set('default', 100 * HOUR)
+  t.limited.set('a', 100 * HOUR)
+  await t.send('Build it')
+  expect(t.active()).toBe('a')
+  // The user upgrades A's plan: it works again long before its limit was due to lift.
+  const again = await t.restart()
+  expect(again.shown(await again.send('More'))).toEqual(['> More', 'Done'])
+
+  again.handle({ type: 'account.use', engine: 'fake', accountId: 'default' })
+  again.limited.set('default', 100 * HOUR)
+  expect(again.shown(await again.send('Again')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to A'])
+})
+
+// The hooks alone, as the core calls them, for turns of several chats that overlap.
+function hooks() {
+  const used: string[] = []
+  const skips: string[] = []
+  const accounts = [
+    { id: 'a', name: 'A', signedIn: true },
+    { id: 'b', name: 'B', signedIn: true },
+  ]
+  const at = Date.parse('2026-11-08T09:00:00Z')
+  const files = new Map<string, string>()
+  const host = {
+    accounts: () => ({ engine: 'codex', active: used.at(-1) ?? 'a', accounts }),
+    useAccount: (_engine: string, id: string) => void used.push(id),
+    skipEngine: (_engine: string, until: string) => void skips.push(until),
+    storage: { read: (name: string) => files.get(name), write: (name: string, text: string) => void files.set(name, text) },
+    note: () => {},
+    retry: () => {},
+    chat: (id: string) => ({ id, name: 'Space', engine: 'codex' }),
+    time: { ahead: String, reset: String },
+  }
+  const extension = createAccountRotation(() => at)
+  const context = { values: {}, host } as never
+  const sent = (chat: string, account: string, kind = 'turn') =>
+    extension.onTurnSent!({ kind, chat: { id: chat }, engine: 'codex', account } as never, context)
+  const done = (chat: string, error?: string) =>
+    void extension.onTurnCompleted!({ chat: { id: chat }, ...(error && { error }), text: '', tools: [], files: [] } as never, context)
+  const hit = (chat: string, account: string) =>
+    void extension.onLimitReached!(
+      { engine: 'codex', account, chat: { id: chat }, message: 'Out of usage', output: false, resetsAt: new Date(at + 100 * HOUR).toISOString() } as never,
+      context,
+    )
+  const limited = () => (files.has('limits.json') ? Object.keys(JSON.parse(files.get('limits.json')!).codex ?? {}).length : 0)
+  return { used, skips, at, sent, done, hit, limited }
+}
+
+it('keeps an account limited when a turn from before the limit finishes, or one fails', () => {
+  const t = hooks()
+  t.sent('one', 'a')
+  t.sent('two', 'a')
+  t.done('one', 'Out of usage')
+  t.hit('one', 'a')
+  expect(t.used).toEqual(['b'])
+  // Two was already running on A when One hit the limit; a message steered into it changes nothing.
+  t.sent('two', 'a', 'steer')
+  t.done('two')
+  expect(t.limited()).toBe(1)
+  t.sent('two', 'a')
+  t.done('two', 'interrupted')
+  expect(t.limited()).toBe(1)
+  t.sent('two', 'a')
+  t.done('two')
+  expect(t.limited()).toBe(0)
+})
+
+it('stops passing over an engine once a turn finishes on an account of its that was used up', () => {
+  const t = hooks()
+  t.hit('one', 'a')
+  t.hit('one', 'b')
+  expect(t.skips).toEqual([new Date(t.at + 100 * HOUR).toISOString()])
+  t.sent('one', 'b')
+  t.done('one')
+  expect(t.skips.slice(1)).toEqual([new Date(t.at).toISOString()])
+  t.sent('one', 'b')
+  t.done('one')
+  expect(t.skips).toHaveLength(2)
+})
+
 // Each note's text, and whether it shows in place of the limit's red line (replacesError).
 const notesOf = (entries: { type: string; text?: string; replacesError?: true }[]) =>
   entries.flatMap((e) => (e.type === 'extension.note' ? [{ text: e.text!, replacesError: e.replacesError === true }] : []))

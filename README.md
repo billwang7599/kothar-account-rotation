@@ -8,7 +8,8 @@ that runs on another engine. Turning it on is all it takes: there's no second sw
 ## Settings
 
 - **The accounts to rotate through,** in order, on its Settings page. Drag them to change the order. Every signed-in account
-  takes part unless you turn it off there. One that hit its limit is skipped until it resets, also after a restart.
+  takes part unless you turn it off there. One that hit its limit is skipped until it resets, also after a restart, or
+  until a turn finishes on it.
 - **Then move to the next model in the list** (on by default): once every account on an engine has hit its limit, carry
   on on the next model in Settings → Engines → Models that runs on another engine, until the limit resets.
 
