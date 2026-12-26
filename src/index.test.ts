@@ -84,6 +84,8 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     const last = messages.findLast((m) => m.type === 'extension.updated' && m.extension.id === 'account-rotation')
     return JSON.stringify(last?.type === 'extension.updated' ? last.extension.settingsView?.view : undefined)
   }
+  // The accounts it lists, in order.
+  const order = () => [...page().matchAll(/"label":"([^"]+)","oneLine"/g)].map((m) => m[1])
   const act = (action: ExtensionAction) => handle({ type: 'extension.settingsView.action', extensionId: 'account-rotation', action })
   handle({ type: 'chat.create', name: 'Space' })
   const chatId = core.chats().find((c) => c.name === 'Space')!.id
@@ -102,7 +104,7 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
       if (e.type === 'user.message') return [`> ${e.text}`]
       return e.type === 'extension.note' || e.type === 'text.completed' ? [e.text] : []
     })
-  return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, act, garage, core, restart }
+  return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, order, act, garage, core, restart }
 }
 
 it('has one setting, with a page of saved accounts in place of a box of typed names', () => {
@@ -210,12 +212,10 @@ describe('the limit’s red line', () => {
 it('rotates only through the accounts on in its page, in that order', async () => {
   const t = await start(['A', 'B', 'C'])
   // C first, then A; B off.
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
+  t.act({ name: 'order:fake', value: ['c', 'default', 'a', 'b'] })
   t.act({ name: 'use:fake:b', value: 'off' })
   t.act({ name: 'use:fake:default', value: 'off' })
-  await until(() => t.page().includes('"text":"1. C"'))
+  await until(() => t.order()[0] === 'C')
   t.limited.set('default', HOUR)
   expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to C'])
   t.limited.set('c', HOUR)
@@ -258,9 +258,9 @@ it('switches after migrating settings saved with Switch automatically off, keepi
 
 it('keeps the names typed in its old box as the rotation, once', async () => {
   const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, [OLD_SWITCH]: true, accounts: 'c\nNobody\nA' } } })
-  await until(() => t.page().includes('"text":"1. C"'))
-  expect(t.page()).toContain('"text":"2. A"')
-  expect(t.page()).toContain('"label":"Rotate through B","value":"off"')
+  await until(() => t.order()[0] === 'C')
+  expect(t.order().slice(0, 2)).toEqual(['C', 'A'])
+  expect(t.page()).toContain('"label":"Rotate through B","switch":true,"pressed":false')
   t.limited.set('default', HOUR)
   expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to C'])
 })

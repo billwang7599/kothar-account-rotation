@@ -98,7 +98,7 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
       type: 'text',
       small: true,
       tone: 'muted',
-      text: 'At a usage limit, the engine moves to the next account here that’s on and signed in, from the top. Accounts that hit their limit are skipped until it resets.',
+      text: 'At a usage limit, the engine moves to the next account here that’s on and signed in, from the top. Accounts that hit their limit are skipped until it resets. Drag them to change the order.',
     },
   ]
   if (!all.length) {
@@ -110,39 +110,27 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
     const rows = ordered(accounts, rotation[engine])
     const inRing = rows.filter(({ account, on }) => on && account.signedIn !== false).length
     children.push({ type: 'heading', text: engineName(engine) })
-    rows.forEach(({ account, on }, at) => {
-      const signedOut = account.signedIn === false
-      children.push({
-        type: 'row',
-        justify: 'between',
-        children: [
-          {
-            type: 'row',
-            children: [
-              { type: 'text', text: `${at + 1}. ${account.name}` },
-              ...(account.id === active ? [{ type: 'badge' as const, text: 'Active', tone: 'accent' as const, hint: 'The account the engine uses now' }] : []),
-              ...(signedOut ? [{ type: 'badge' as const, text: 'Signed out', tone: 'warning' as const, hint: 'Skipped until you sign it in again' }] : []),
-            ],
-          },
-          {
-            type: 'row',
-            children: [
-              {
-                type: 'segmented',
-                label: `Rotate through ${account.name}`,
-                value: on ? 'on' : 'off',
-                action: `use:${engine}:${account.id}`,
-                options: [
-                  { value: 'on', label: 'On' },
-                  { value: 'off', label: 'Off' },
-                ],
-              },
-              { type: 'button', label: 'Move up', variant: 'ghost', disabled: at === 0, hint: `Try ${account.name} earlier`, action: { name: 'move', value: { engine, id: account.id, by: -1 } } },
-              { type: 'button', label: 'Move down', variant: 'ghost', disabled: at === rows.length - 1, hint: `Try ${account.name} later`, action: { name: 'move', value: { engine, id: account.id, by: 1 } } },
-            ],
-          },
+    // Kothar's own list row: a long name is cut to fit, so its switch stays on its line.
+    children.push({
+      type: 'list',
+      label: `${engineName(engine)} accounts, first tried first`,
+      grouped: true,
+      reorder: `order:${engine}`,
+      items: rows.map(({ account, on }) => ({
+        key: account.id,
+        label: account.name,
+        oneLine: true,
+        badges: [
+          ...(account.id === active ? [{ text: 'Active', tone: 'accent' as const, hint: 'The account the engine uses now' }] : []),
+          ...(account.signedIn === false ? [{ text: 'Signed out', tone: 'warning' as const, hint: 'Skipped until you sign it in again' }] : []),
         ],
-      })
+        button: {
+          label: `Rotate through ${account.name}`,
+          switch: true,
+          pressed: on,
+          action: { name: `use:${engine}:${account.id}`, value: on ? 'off' : 'on' },
+        },
+      })),
     })
     if (inRing < 2) {
       children.push({
@@ -161,7 +149,10 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
   return { type: 'stack', children }
 }
 
-/** A Settings page action: an account switched on or off, or moved. */
+// Where id is in the order; an account added meanwhile goes last.
+const placeIn = (order: unknown[], id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
+
+/** A Settings page action: an account switched on or off, or the accounts put in a new order. */
 export function rotationAction(host: ExtensionHost, action: { name: string; value?: unknown }) {
   const all = savedAccounts(host)
   const rotation = readRotation(host)
@@ -184,15 +175,10 @@ export function rotationAction(host: ExtensionHost, action: { name: string; valu
       else off.delete(id)
     })
   }
-  if (action.name === 'move') {
-    const { engine, id, by } = (action.value ?? {}) as { engine?: string; id?: string; by?: number }
-    if (typeof engine !== 'string' || typeof id !== 'string' || (by !== 1 && by !== -1)) return
-    place(engine, (ids) => {
-      const at = ids.indexOf(id)
-      const to = at + by
-      if (at < 0 || to < 0 || to >= ids.length) return
-      ;[ids[at], ids[to]] = [ids[to]!, ids[at]!]
-    })
+  // A list dragged into a new order: every account's id, first tried first.
+  if (action.name.startsWith('order:') && Array.isArray(action.value)) {
+    const wanted = action.value
+    place(action.name.slice('order:'.length), (ids) => ids.sort((a, b) => placeIn(wanted, a) - placeIn(wanted, b)))
   }
   host.refresh()
 }

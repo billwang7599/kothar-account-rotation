@@ -1,4 +1,4 @@
-import type { ExtensionAccounts, ExtensionHost } from '@kothar/extension-api'
+import type { ExtensionAccounts, ExtensionHost, ExtensionView } from '@kothar/extension-api'
 import { expect, it } from 'vitest'
 import { fromNames, readRotation, ringFor, rotationAction, rotationView } from './rotation.ts'
 
@@ -25,19 +25,22 @@ const claude: ExtensionAccounts = {
   ],
 }
 const view = (host: ExtensionHost) => JSON.stringify(rotationView(host))
+// The page's accounts in order, each with its switch.
+const listed = (host: ExtensionHost, typedNames?: string) => {
+  const page = rotationView(host, typedNames) as Extract<ExtensionView, { type: 'stack' }>
+  return page.children.flatMap((c) => (c.type === 'list' ? c.items.map((i) => `${i.label} ${i.button?.pressed ? 'on' : 'off'}`) : []))
+}
 
 it('lists each engine’s saved accounts in order, with the active one and signed-out ones marked', () => {
   const { host } = hostWith([claude, { engine: 'fake', active: 'default', accounts: [{ id: 'default', name: 'Default' }] }])
   const page = view(host)
   expect(page).toContain('"text":"Claude Code"')
-  expect(page).toContain('"text":"1. Work"},{"type":"badge","text":"Active"')
-  expect(page).toContain('"text":"2. Side project"')
-  expect(page).toContain('"text":"3. Old laptop"},{"type":"badge","text":"Signed out"')
+  expect(page).toContain('"label":"Work","oneLine":true,"badges":[{"text":"Active"')
+  expect(page).toContain('"label":"Old laptop","oneLine":true,"badges":[{"text":"Signed out"')
+  expect(listed(host)).toEqual(['Work on', 'Side project on', 'Old laptop on'])
   // An engine with one account is named once, not listed.
   expect(page).not.toContain('"text":"fake"')
   expect(page).toContain('fake has one account, so nothing to rotate.')
-  expect(page).toContain('"label":"Rotate through Work","value":"on"')
-  expect(page).toContain('"label":"Move up","variant":"ghost","disabled":true')
 })
 
 it('warns when an engine has only one account on and signed in', () => {
@@ -49,10 +52,9 @@ it('warns when an engine has only one account on and signed in', () => {
 it('switches an account off and moves one, saved in its storage and used for the rotation', () => {
   const { host, refreshed } = hostWith([claude])
   rotationAction(host, { name: 'use:claude-code:work', value: 'off' })
-  rotationAction(host, { name: 'move', value: { engine: 'claude-code', id: 'side', by: -1 } })
+  rotationAction(host, { name: 'order:claude-code', value: ['side', 'work'] })
   expect(readRotation(host)).toEqual({ 'claude-code': { order: ['side', 'work', 'old'], off: ['work'] } })
-  expect(view(host)).toContain('"text":"1. Side project"')
-  expect(view(host)).toContain('"label":"Rotate through Work","value":"off"')
+  expect(listed(host)).toEqual(['Side project on', 'Work off', 'Old laptop on'])
   expect(ringFor(claude.accounts, readRotation(host)['claude-code']).map((a) => a.id)).toEqual(['side'])
   rotationAction(host, { name: 'use:claude-code:work', value: 'on' })
   expect(ringFor(claude.accounts, readRotation(host)['claude-code']).map((a) => a.id)).toEqual(['side', 'work'])
@@ -76,7 +78,6 @@ it('reads the old box’s names as each engine’s order, leaving out the rest a
 
 it('shows the old box’s names in their order before they’re saved, and saves nothing by drawing', () => {
   const { host, files } = hostWith([claude])
-  const page = JSON.stringify(rotationView(host, 'Side project\nWork'))
-  expect(page.indexOf('Side project')).toBeLessThan(page.indexOf('Work'))
+  expect(listed(host, 'Side project\nWork')).toEqual(['Side project on', 'Work on', 'Old laptop off'])
   expect([...files]).toEqual([])
 })

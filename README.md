@@ -7,8 +7,8 @@ that runs on another engine. Turning it on is all it takes: there's no second sw
 
 ## Settings
 
-- **The accounts to rotate through,** in order, on its Settings page. Every signed-in account takes part unless you turn
-  it off there.
+- **The accounts to rotate through,** in order, on its Settings page. Drag them to change the order. Every signed-in account
+  takes part unless you turn it off there. One that hit its limit is skipped until it resets, also after a restart.
 - **Then move to the next model in the list** (on by default): once every account on an engine has hit its limit, carry
   on on the next model in Settings → Engines → Models that runs on another engine, until the limit resets.
 
@@ -16,7 +16,8 @@ To let a usage limit stop the turn instead, turn the extension off.
 
 ## Installing it
 
-In Kothar, open Settings → Extensions, turn on Community extensions, and install Account switching from the Marketplace.
+In Kothar 0.6.0 or later, open Settings → Marketplace, turn on Community extensions, install Account switching and
+restart Kothar.
 It's a community extension: it uses only Kothar's public
 [extension API](https://github.com/billwang7599/kothar/blob/main/packages/extension-api/index.ts), the same one
 anyone's extension uses. `manifest.json` lists everything it does through that API (`uses`), and Kothar shows that
