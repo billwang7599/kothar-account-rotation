@@ -85,12 +85,13 @@ export function adoptNames(host: Pick<ExtensionHost, 'storage' | 'accounts' | 'c
   return true
 }
 
-export function rotationView(host: ExtensionHost): ExtensionView {
+/** The Settings page. typedNames: the old box's names while they wait to be saved (adoptNames). */
+export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionView {
   const saved = savedAccounts(host)
   // Only engines with something to switch between; the rest are named once.
   const all = saved.filter(({ accounts }) => accounts.length > 1)
   const single = saved.filter(({ accounts }) => accounts.length === 1).map(({ engine }) => engineName(engine))
-  const rotation = readRotation(host)
+  const rotation = typedNames && host.storage.read(ROTATION_FILE) === undefined ? fromNames(typedNames, saved) : readRotation(host)
   const children: ExtensionView[] = [
     { type: 'heading', text: 'Accounts to rotate through' },
     {

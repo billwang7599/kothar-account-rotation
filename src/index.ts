@@ -1,4 +1,5 @@
 import type { Extension, ExtensionAccount, ExtensionHost } from '@kothar/extension-api'
+import { openLimits } from './limits.ts'
 import { adoptNames, engineName, readRotation, ringFor, rotationAction, rotationView } from './rotation.ts'
 
 // Sent when the turn had already done some of the work, so the new account picks up instead of starting over.
@@ -39,9 +40,7 @@ export function providerOf(model: string | undefined, accounts: ExtensionAccount
 }
 
 export function createAccountRotation(now = () => Date.now()): Extension {
-  // `${engine}\n${account}` → when its limit lifts, in ms.
-  const limitedUntil = new Map<string, number>()
-  const keyOf = (engine: string, account: string) => `${engine}\n${account}`
+  const limits = openLimits(now)
   // The old "Accounts to rotate through" box's names, read once as settings migrate, saved as the rotation once the
   // extension has its storage.
   let typedNames = ''
@@ -85,7 +84,8 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       adopt(host)
     },
     settingsView: {
-      render: ({ host }) => (adopt(host), rotationView(host)),
+      // Drawing only reads: names not saved as a rotation yet show as the order they'll be saved in.
+      render: ({ host }) => rotationView(host, typedNames),
       onAction: (action, { host }) => (adopt(host), rotationAction(host, action)),
     },
     // On, it reacts to every limit; turned off, Kothar doesn't call it and a limit stops the turn as without it.
@@ -118,8 +118,8 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       if (!saved || limitedId === undefined) return void moveOn(resetAt)
       // Narrowed for the closures below.
       const account = limitedId
-      limitedUntil.set(keyOf(limit.engine, account), resetAt)
-      const until = (account: ExtensionAccount) => limitedUntil.get(keyOf(limit.engine, account.id)) ?? 0
+      limits.limited(host, limit.engine, account, resetAt)
+      const until = (account: ExtensionAccount) => limits.until(host, limit.engine, account.id)
       const free = (account: ExtensionAccount) => until(account) <= at
       const nameOf = (id: string) => saved.accounts.find((a) => a.id === id)?.name ?? id
       // On engines with providers, only an account of the same provider can run the chat's model. One whose provider

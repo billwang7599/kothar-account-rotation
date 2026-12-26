@@ -73,3 +73,10 @@ it('reads the old box’s names as each engine’s order, leaving out the rest a
     'claude-code': { order: ['work'], off: ['side', 'old'] },
   })
 })
+
+it('shows the old box’s names in their order before they’re saved, and saves nothing by drawing', () => {
+  const { host, files } = hostWith([claude])
+  const page = JSON.stringify(rotationView(host, 'Side project\nWork'))
+  expect(page.indexOf('Side project')).toBeLessThan(page.indexOf('Work'))
+  expect([...files]).toEqual([])
+})
