@@ -88,7 +88,7 @@ export function createAccountRotation(now = () => Date.now()): Extension {
     settingsView: {
       // Drawing only reads: names not saved as a rotation yet show as the order they'll be saved in.
       render: ({ host }) => rotationView(host, typedNames),
-      onAction: (action, { host }) => (adopt(host), rotationAction(host, action)),
+      onAction: (action, { host }) => (adopt(host), rotationAction(host, action, now())),
     },
     onTurnSent({ kind, chat, engine, account }) {
       if (kind !== 'turn') return
@@ -146,7 +146,9 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       const model = limit.model ?? host.chat(limit.chat.id)?.model
       const provider = saved.accounts.find((a) => a.id === account)?.provider ?? providerOf(model, saved.accounts)
       const runs = (a: ExtensionAccount) => a.id === account || !a.provider || a.provider === provider
-      const ring = ringFor(saved.accounts, readRotation(host)[limit.engine]).filter(runs)
+      // With the user's choices unknown, no account is moved to: it may be one they switched off.
+      const { rotation } = readRotation(host)
+      const ring = rotation ? ringFor(saved.accounts, rotation[limit.engine]).filter(runs) : []
 
       // Another chat may have switched already; then this one follows.
       const active = ring.find((a) => a.id === saved.active)
@@ -160,6 +162,9 @@ export function createAccountRotation(now = () => Date.now()): Extension {
         const first = Math.min(...[account, ...others.map((a) => a.id)].map((id) => until({ id, name: id })))
         if (moveOn(first)) return
         const limited = `${nameOf(account)} hit its usage limit`
+        if (!rotation) {
+          return host.note(chatId, `${limited}. Kothar didn’t switch accounts because your saved choices can’t be read. See Settings → Account switching.`)
+        }
         if (!others.length) return host.note(chatId, `${limited}, and there's no other account to switch to`)
         return host.note(
           chatId,

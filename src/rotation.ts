@@ -20,18 +20,55 @@ export const engineName = (engine: string) => ENGINE_NAMES[engine] ?? engine
 export type EngineRotation = { order: string[]; off: string[] }
 export type Rotation = Record<string, EngineRotation>
 
-export function readRotation(host: Pick<ExtensionHost, 'storage'>): Rotation {
+// The user's saved choices. rotation is missing when they can't be known: the file is there but damaged (damaged: its
+// text) or can't be read. Then no account may be moved to, since it may be one the user switched off.
+export type SavedRotation = { rotation: Rotation } | { rotation?: undefined; damaged?: string }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string')
+
+function parse(text: string): Rotation | undefined {
+  let saved: unknown
   try {
-    const saved: unknown = JSON.parse(host.storage.read(ROTATION_FILE) ?? '{}')
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {}
-    const ids = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
-    return Object.fromEntries(
-      Object.entries(saved as Record<string, { order?: unknown; off?: unknown }>).map(([engine, entry]) => [engine, { order: ids(entry?.order), off: ids(entry?.off) }]),
-    )
+    saved = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(saved)) return undefined
+  const rotation: Rotation = {}
+  for (const [engine, entry] of Object.entries(saved)) {
+    if (!isRecord(entry)) return undefined
+    const { order = [], off = [] } = entry
+    if (!isIds(order) || !isIds(off)) return undefined
+    rotation[engine] = { order, off }
+  }
+  return rotation
+}
+
+export function readRotation(host: Pick<ExtensionHost, 'storage'>): SavedRotation {
+  let text: string | undefined
+  try {
+    text = host.storage.read(ROTATION_FILE)
   } catch {
     return {}
   }
+  if (text === undefined) return { rotation: {} }
+  const rotation = parse(text)
+  return rotation ? { rotation } : { damaged: text }
 }
+
+// Whether a rotation is saved. A file that can't be read is there too.
+function hasSaved(host: Pick<ExtensionHost, 'storage'>) {
+  try {
+    return host.storage.read(ROTATION_FILE) !== undefined
+  } catch {
+    return true
+  }
+}
+
+// Every account off: where the user starts again from when their choices are lost, so none is used without their say.
+const allOff = (all: ExtensionAccounts[]): Rotation =>
+  Object.fromEntries(all.map(({ engine, accounts }) => [engine, { order: accounts.map((a) => a.id), off: accounts.map((a) => a.id) }]))
 
 const writeRotation = (host: Pick<ExtensionHost, 'storage'>, rotation: Rotation) =>
   host.storage.write(ROTATION_FILE, `${JSON.stringify(rotation, null, 2)}\n`)
@@ -78,7 +115,7 @@ export function fromNames(text: string, all: ExtensionAccounts[]): Rotation {
  * accounts to match them to yet.
  */
 export function adoptNames(host: Pick<ExtensionHost, 'storage' | 'accounts' | 'chats'>, text: string) {
-  if (host.storage.read(ROTATION_FILE) !== undefined) return true
+  if (hasSaved(host)) return true
   const all = savedAccounts(host)
   if (!all.some((saved) => saved.accounts.length > 1)) return false
   writeRotation(host, fromNames(text, all))
@@ -91,7 +128,7 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
   // Only engines with something to switch between; the rest are named once.
   const all = saved.filter(({ accounts }) => accounts.length > 1)
   const single = saved.filter(({ accounts }) => accounts.length === 1).map(({ engine }) => engineName(engine))
-  const rotation = typedNames && host.storage.read(ROTATION_FILE) === undefined ? fromNames(typedNames, saved) : readRotation(host)
+  const kept: SavedRotation = typedNames && !hasSaved(host) ? { rotation: fromNames(typedNames, saved) } : readRotation(host)
   const children: ExtensionView[] = [
     { type: 'heading', text: 'Accounts to rotate through' },
     {
@@ -106,6 +143,20 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
     children.push({ type: 'link', text: 'Add accounts in Settings → Engines', url: ACCOUNTS_LINK })
     return { type: 'stack', children }
   }
+  if (!kept.rotation) {
+    const damaged = kept.damaged !== undefined
+    children.push({
+      type: 'text',
+      small: true,
+      tone: 'warning',
+      text: damaged
+        ? 'Your saved choices are damaged, so every account is off. Turn on the ones to switch between.'
+        : 'Your saved choices can’t be read right now, so Kothar won’t switch accounts. They’re left as they are.',
+    })
+    // Nothing can be saved over a file that can't be read, so there's nothing to switch here.
+    if (!damaged) return { type: 'stack', children }
+  }
+  const rotation = kept.rotation ?? allOff(saved)
   for (const { engine, active, accounts } of all) {
     const rows = ordered(accounts, rotation[engine])
     const inRing = rows.filter(({ account, on }) => on && account.signedIn !== false).length
@@ -152,10 +203,15 @@ export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionVie
 // Where id is in the order; an account added meanwhile goes last.
 const placeIn = (order: unknown[], id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
 
-/** A Settings page action: an account switched on or off, or the accounts put in a new order. */
-export function rotationAction(host: ExtensionHost, action: { name: string; value?: unknown }) {
+/**
+ * A Settings page action: an account switched on or off, or the accounts put in a new order. A damaged file's text is
+ * set aside under a name of its own first; one that can't be read is never written over. at: the time, for that name.
+ */
+export function rotationAction(host: ExtensionHost, action: { name: string; value?: unknown }, at = Date.now()) {
   const all = savedAccounts(host)
-  const rotation = readRotation(host)
+  const kept = readRotation(host)
+  if (!kept.rotation && kept.damaged === undefined) return host.refresh()
+  const rotation = kept.rotation ?? allOff(all)
   const place = (engine: string, change: (ids: string[], off: Set<string>) => void) => {
     const saved = all.find((a) => a.engine === engine)
     if (!saved) return
@@ -164,6 +220,7 @@ export function rotationAction(host: ExtensionHost, action: { name: string; valu
     const off = new Set(rows.filter(({ on }) => !on).map(({ account }) => account.id))
     change(ids, off)
     rotation[engine] = { order: ids, off: ids.filter((id) => off.has(id)) }
+    if (!kept.rotation && kept.damaged !== undefined) host.storage.write(`rotation.damaged-${at}.json`, kept.damaged)
     writeRotation(host, rotation)
   }
   if (action.name.startsWith('use:')) {

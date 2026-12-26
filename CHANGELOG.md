@@ -8,6 +8,8 @@
   the order you want; with the keyboard, use ⌥↑ and ⌥↓.
 - If a limit lifts early, say because you upgraded your plan, the account is used again as soon as one turn finishes on
   it. Before, it was skipped until the old reset time.
+- If the file with your choices is damaged, Kothar no longer switches to an account you may have turned off. The Settings
+  page says so, shows every account off for you to choose again, and keeps the damaged file under another name.
 
 ## 1.1.0
 

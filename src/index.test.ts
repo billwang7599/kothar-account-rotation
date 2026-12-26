@@ -188,6 +188,19 @@ it('uses an account again once a turn finishes on it before its limit was due to
   expect(again.shown(await again.send('Again')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to A'])
 })
 
+it('switches to no account while the saved choices are damaged, and leaves the file as it is', async () => {
+  const t = await start(['A', 'B'])
+  const file = join(t.garage, 'extensions', 'account-rotation', 'rotation.json')
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, '{"fake": {"order": [], "off": ["a"')
+  t.limited.set('default', HOUR)
+  const shown = t.shown(await t.send('Build it'))
+  expect(shown).toHaveLength(2)
+  expect(shown[1]).toMatch(/^default@fake\.test hit its usage limit\. Kothar didn’t switch accounts/)
+  expect(t.used).toEqual(['default'])
+  expect(readFileSync(file, 'utf8')).toBe('{"fake": {"order": [], "off": ["a"')
+})
+
 // The hooks alone, as the core calls them, for turns of several chats that overlap.
 function hooks() {
   const used: string[] = []
@@ -453,6 +466,7 @@ it('rotates only to accounts of the same provider, or ones whose provider is unk
   let active = 'oa-1'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: () => {},
     retry: () => {},
@@ -482,6 +496,7 @@ it('from an account whose provider is unknown, rotates only to others whose prov
   let active = 'default'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: (_chat: string, text: string) => void notes.push(text),
     retry: () => {},
@@ -517,6 +532,7 @@ function onDefault(chatModel?: string) {
   let active = 'default'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: (_chat: string, text: string) => void notes.push(text),
     retry: () => {},
