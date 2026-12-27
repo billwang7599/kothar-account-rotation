@@ -5,8 +5,6 @@ import type { ExtensionAccount, ExtensionAccounts, ExtensionHost, ExtensionView 
 
 export const ROTATION_FILE = 'rotation.json'
 const ACCOUNTS_LINK = 'kothar:settings/engines#section-accounts'
-// Engines with saved accounts that ship with Kothar; any other comes from the chats that run on it.
-const STOCK_ENGINES = ['claude-code', 'codex', 'opencode']
 const ENGINE_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
@@ -14,24 +12,64 @@ const ENGINE_NAMES: Record<string, string> = {
   pi: 'pi',
   antigravity: 'Antigravity',
 }
+// The engines above are always looked at, with or without a chat on them, so that damaged choices start again with every
+// one of their accounts off (allOff). Any other engine comes from the chats that run on it.
+const KNOWN_ENGINES = Object.keys(ENGINE_NAMES)
 export const engineName = (engine: string) => ENGINE_NAMES[engine] ?? engine
 
 // order: account ids, first tried first. off: ids left out of the rotation.
 export type EngineRotation = { order: string[]; off: string[] }
 export type Rotation = Record<string, EngineRotation>
 
-export function readRotation(host: Pick<ExtensionHost, 'storage'>): Rotation {
+// The user's saved choices. rotation is missing when they can't be known: the file is there but damaged (damaged: its
+// text) or can't be read. Then no account may be moved to, since it may be one the user switched off.
+export type SavedRotation = { rotation: Rotation } | { rotation?: undefined; damaged?: string }
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string')
+
+function parse(text: string): Rotation | undefined {
+  let saved: unknown
   try {
-    const saved: unknown = JSON.parse(host.storage.read(ROTATION_FILE) ?? '{}')
-    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {}
-    const ids = (value: unknown) => (Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [])
-    return Object.fromEntries(
-      Object.entries(saved as Record<string, { order?: unknown; off?: unknown }>).map(([engine, entry]) => [engine, { order: ids(entry?.order), off: ids(entry?.off) }]),
-    )
+    saved = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(saved)) return undefined
+  const rotation: Rotation = {}
+  for (const [engine, entry] of Object.entries(saved)) {
+    if (!isRecord(entry)) return undefined
+    const { order = [], off = [] } = entry
+    if (!isIds(order) || !isIds(off)) return undefined
+    rotation[engine] = { order, off }
+  }
+  return rotation
+}
+
+export function readRotation(host: Pick<ExtensionHost, 'storage'>): SavedRotation {
+  let text: string | undefined
+  try {
+    text = host.storage.read(ROTATION_FILE)
   } catch {
     return {}
   }
+  if (text === undefined) return { rotation: {} }
+  const rotation = parse(text)
+  return rotation ? { rotation } : { damaged: text }
 }
+
+// Whether a rotation is saved. A file that can't be read is there too.
+function hasSaved(host: Pick<ExtensionHost, 'storage'>) {
+  try {
+    return host.storage.read(ROTATION_FILE) !== undefined
+  } catch {
+    return true
+  }
+}
+
+// Every account off: where the user starts again from when their choices are lost, so none is used without their say.
+const allOff = (all: ExtensionAccounts[]): Rotation =>
+  Object.fromEntries(all.map(({ engine, accounts }) => [engine, { order: accounts.map((a) => a.id), off: accounts.map((a) => a.id) }]))
 
 const writeRotation = (host: Pick<ExtensionHost, 'storage'>, rotation: Rotation) =>
   host.storage.write(ROTATION_FILE, `${JSON.stringify(rotation, null, 2)}\n`)
@@ -48,9 +86,9 @@ export function ordered(accounts: ExtensionAccount[], entry: EngineRotation | un
 export const ringFor = (accounts: ExtensionAccount[], entry: EngineRotation | undefined) =>
   ordered(accounts, entry).filter(({ account, on }) => on && account.signedIn !== false).map(({ account }) => account)
 
-// Every engine that has saved accounts: the stock ones and any a chat runs on.
+// Every engine that has saved accounts: the known ones and any a chat runs on.
 export function savedAccounts(host: Pick<ExtensionHost, 'accounts' | 'chats'>): ExtensionAccounts[] {
-  const engines = [...new Set([...STOCK_ENGINES, ...host.chats().map((chat) => chat.engine)])]
+  const engines = [...new Set([...KNOWN_ENGINES, ...host.chats().map((chat) => chat.engine)])]
   return engines.flatMap((engine) => {
     const saved = host.accounts(engine)
     return saved?.accounts.length ? [saved] : []
@@ -78,26 +116,27 @@ export function fromNames(text: string, all: ExtensionAccounts[]): Rotation {
  * accounts to match them to yet.
  */
 export function adoptNames(host: Pick<ExtensionHost, 'storage' | 'accounts' | 'chats'>, text: string) {
-  if (host.storage.read(ROTATION_FILE) !== undefined) return true
+  if (hasSaved(host)) return true
   const all = savedAccounts(host)
   if (!all.some((saved) => saved.accounts.length > 1)) return false
   writeRotation(host, fromNames(text, all))
   return true
 }
 
-export function rotationView(host: ExtensionHost): ExtensionView {
+/** The Settings page. typedNames: the old box's names while they wait to be saved (adoptNames). */
+export function rotationView(host: ExtensionHost, typedNames = ''): ExtensionView {
   const saved = savedAccounts(host)
   // Only engines with something to switch between; the rest are named once.
   const all = saved.filter(({ accounts }) => accounts.length > 1)
   const single = saved.filter(({ accounts }) => accounts.length === 1).map(({ engine }) => engineName(engine))
-  const rotation = readRotation(host)
+  const kept: SavedRotation = typedNames && !hasSaved(host) ? { rotation: fromNames(typedNames, saved) } : readRotation(host)
   const children: ExtensionView[] = [
     { type: 'heading', text: 'Accounts to rotate through' },
     {
       type: 'text',
       small: true,
       tone: 'muted',
-      text: 'At a usage limit, the engine moves to the next account here that’s on and signed in, from the top. Accounts that hit their limit are skipped until it resets.',
+      text: 'At a usage limit, the engine moves to the next account here that’s on and signed in, from the top. Accounts that hit their limit are skipped until it resets. Drag them to change the order.',
     },
   ]
   if (!all.length) {
@@ -105,43 +144,45 @@ export function rotationView(host: ExtensionHost): ExtensionView {
     children.push({ type: 'link', text: 'Add accounts in Settings → Engines', url: ACCOUNTS_LINK })
     return { type: 'stack', children }
   }
+  if (!kept.rotation) {
+    const damaged = kept.damaged !== undefined
+    children.push({
+      type: 'text',
+      small: true,
+      tone: 'warning',
+      text: damaged
+        ? 'Your saved choices are damaged, so every account is off. Turn on the ones to switch between.'
+        : 'Your saved choices can’t be read right now, so Kothar won’t switch accounts. They’re left as they are.',
+    })
+    // Nothing can be saved over a file that can't be read, so there's nothing to switch here.
+    if (!damaged) return { type: 'stack', children }
+  }
+  const rotation = kept.rotation ?? allOff(saved)
   for (const { engine, active, accounts } of all) {
     const rows = ordered(accounts, rotation[engine])
     const inRing = rows.filter(({ account, on }) => on && account.signedIn !== false).length
     children.push({ type: 'heading', text: engineName(engine) })
-    rows.forEach(({ account, on }, at) => {
-      const signedOut = account.signedIn === false
-      children.push({
-        type: 'row',
-        justify: 'between',
-        children: [
-          {
-            type: 'row',
-            children: [
-              { type: 'text', text: `${at + 1}. ${account.name}` },
-              ...(account.id === active ? [{ type: 'badge' as const, text: 'Active', tone: 'accent' as const, hint: 'The account the engine uses now' }] : []),
-              ...(signedOut ? [{ type: 'badge' as const, text: 'Signed out', tone: 'warning' as const, hint: 'Skipped until you sign it in again' }] : []),
-            ],
-          },
-          {
-            type: 'row',
-            children: [
-              {
-                type: 'segmented',
-                label: `Rotate through ${account.name}`,
-                value: on ? 'on' : 'off',
-                action: `use:${engine}:${account.id}`,
-                options: [
-                  { value: 'on', label: 'On' },
-                  { value: 'off', label: 'Off' },
-                ],
-              },
-              { type: 'button', label: 'Move up', variant: 'ghost', disabled: at === 0, hint: `Try ${account.name} earlier`, action: { name: 'move', value: { engine, id: account.id, by: -1 } } },
-              { type: 'button', label: 'Move down', variant: 'ghost', disabled: at === rows.length - 1, hint: `Try ${account.name} later`, action: { name: 'move', value: { engine, id: account.id, by: 1 } } },
-            ],
-          },
+    // Kothar's own list row: a long name is cut to fit, so its switch stays on its line.
+    children.push({
+      type: 'list',
+      label: `${engineName(engine)} accounts, first tried first`,
+      grouped: true,
+      reorder: `order:${engine}`,
+      items: rows.map(({ account, on }) => ({
+        key: account.id,
+        label: account.name,
+        oneLine: true,
+        badges: [
+          ...(account.id === active ? [{ text: 'Active', tone: 'accent' as const, hint: 'The account the engine uses now' }] : []),
+          ...(account.signedIn === false ? [{ text: 'Signed out', tone: 'warning' as const, hint: 'Skipped until you sign it in again' }] : []),
         ],
-      })
+        button: {
+          label: `Rotate through ${account.name}`,
+          switch: true,
+          pressed: on,
+          action: { name: `use:${engine}:${account.id}`, value: on ? 'off' : 'on' },
+        },
+      })),
     })
     if (inRing < 2) {
       children.push({
@@ -160,10 +201,18 @@ export function rotationView(host: ExtensionHost): ExtensionView {
   return { type: 'stack', children }
 }
 
-/** A Settings page action: an account switched on or off, or moved. */
-export function rotationAction(host: ExtensionHost, action: { name: string; value?: unknown }) {
+// Where id is in the order; an account added meanwhile goes last.
+const placeIn = (order: unknown[], id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
+
+/**
+ * A Settings page action: an account switched on or off, or the accounts put in a new order. A damaged file's text is
+ * set aside under a name of its own first; one that can't be read is never written over. at: the time, for that name.
+ */
+export function rotationAction(host: ExtensionHost, action: { name: string; value?: unknown }, at = Date.now()) {
   const all = savedAccounts(host)
-  const rotation = readRotation(host)
+  const kept = readRotation(host)
+  if (!kept.rotation && kept.damaged === undefined) return host.refresh()
+  const rotation = kept.rotation ?? allOff(all)
   const place = (engine: string, change: (ids: string[], off: Set<string>) => void) => {
     const saved = all.find((a) => a.engine === engine)
     if (!saved) return
@@ -172,6 +221,7 @@ export function rotationAction(host: ExtensionHost, action: { name: string; valu
     const off = new Set(rows.filter(({ on }) => !on).map(({ account }) => account.id))
     change(ids, off)
     rotation[engine] = { order: ids, off: ids.filter((id) => off.has(id)) }
+    if (!kept.rotation && kept.damaged !== undefined) host.storage.write(`rotation.damaged-${at}.json`, kept.damaged)
     writeRotation(host, rotation)
   }
   if (action.name.startsWith('use:')) {
@@ -183,15 +233,10 @@ export function rotationAction(host: ExtensionHost, action: { name: string; valu
       else off.delete(id)
     })
   }
-  if (action.name === 'move') {
-    const { engine, id, by } = (action.value ?? {}) as { engine?: string; id?: string; by?: number }
-    if (typeof engine !== 'string' || typeof id !== 'string' || (by !== 1 && by !== -1)) return
-    place(engine, (ids) => {
-      const at = ids.indexOf(id)
-      const to = at + by
-      if (at < 0 || to < 0 || to >= ids.length) return
-      ;[ids[at], ids[to]] = [ids[to]!, ids[at]!]
-    })
+  // A list dragged into a new order: every account's id, first tried first.
+  if (action.name.startsWith('order:') && Array.isArray(action.value)) {
+    const wanted = action.value
+    place(action.name.slice('order:'.length), (ids) => ids.sort((a, b) => placeIn(wanted, a) - placeIn(wanted, b)))
   }
   host.refresh()
 }

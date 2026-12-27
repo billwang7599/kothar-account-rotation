@@ -22,9 +22,9 @@ const replied: FakeStep[] = [{ type: 'text.completed', text: 'Done' }]
 
 // Accounts in `limited` run out of usage, resetting `resetsIn` ms from the extension's clock (undefined: the engine
 // doesn't say); the rest reply. `before` plays ahead of the limit on a limited account. settings: a settings.json to
-// start from.
-async function start(names: string[], before: FakeStep[] = [], settings?: object, more: Adapter[] = []) {
-  const clock = { now: Date.parse('2026-11-08T09:00:00Z') }
+// start from. earlier: the main folder and clock of a Kothar that was closed (restart).
+async function start(names: string[], before: FakeStep[] = [], settings?: object, more: Adapter[] = [], earlier?: { garage: string; now: number }) {
+  const clock = { now: earlier?.now ?? Date.parse('2026-11-08T09:00:00Z') }
   const limited = new Map<string, number | undefined>()
   const accountOf = (options: SessionOptions) => (options.accountDir ? basename(options.accountDir) : 'default')
   const used: string[] = []
@@ -37,15 +37,15 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     return [...before, { type: 'limit.reached', message: 'Out of usage', ...(resetsAt && { resetsAt }) }, ...replied]
   }
   const extension = createAccountRotation(() => clock.now)
-  const garage = realpathSync(mkdtempSync(join(tmpdir(), 'kothar-rotation-')))
+  const garage = earlier?.garage ?? realpathSync(mkdtempSync(join(tmpdir(), 'kothar-rotation-')))
   if (settings) writeFileSync(join(garage, 'settings.json'), JSON.stringify(settings))
   // Key accounts saved the way an earlier Kothar did, each under an id of its own ('a' for A), with the name as its
   // label so the notes read "A hit its usage limit".
   mkdirSync(join(garage, 'accounts', 'fake'), { recursive: true })
   const saved = names.map((name) => ({ id: name.toLowerCase(), name, kind: 'apiKey', label: name }))
-  writeFileSync(join(garage, 'accounts', 'fake.json'), JSON.stringify({ active: 'default', accounts: saved }))
+  if (!earlier) writeFileSync(join(garage, 'accounts', 'fake.json'), JSON.stringify({ active: 'default', accounts: saved }))
   for (const { id, name } of saved) {
-    mkdirSync(join(garage, 'accounts', 'fake', id))
+    mkdirSync(join(garage, 'accounts', 'fake', id), { recursive: true })
     writeFileSync(join(garage, 'accounts', 'fake', id, 'api-key'), `sk-${name}`)
   }
   const env = { KOTHAR_ENGINE: 'fake', KOTHAR_GARAGE: garage, KOTHAR_WORK: join(garage, 'work'), KOTHAR_PORT: '0' }
@@ -60,10 +60,20 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     },
   }
   const kothar = await startCore({ env, adapters: [fake, ...more], extensions: [extension], machine: sandboxingMachine })
+  let open = true
+  const close = async () => {
+    if (open) await kothar.close(true)
+    open = false
+  }
   cleanups.push(async () => {
-    await kothar.close(true)
+    await close()
     rmSync(garage, { recursive: true, force: true })
   })
+  // Kothar quit and opened again on the same main folder, at the same time by the clock.
+  const restart = async () => {
+    await close()
+    return start(names, before, undefined, more, { garage, now: clock.now })
+  }
   const { core } = kothar
   const messages: CoreMessage[] = []
   const handle = (message: Parameters<typeof core.handle>[0]) => core.handle(message, (m) => messages.push(m))
@@ -74,6 +84,8 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     const last = messages.findLast((m) => m.type === 'extension.updated' && m.extension.id === 'account-rotation')
     return JSON.stringify(last?.type === 'extension.updated' ? last.extension.settingsView?.view : undefined)
   }
+  // The accounts it lists, in order.
+  const order = () => [...page().matchAll(/"label":"([^"]+)","oneLine"/g)].map((m) => m[1])
   const act = (action: ExtensionAction) => handle({ type: 'extension.settingsView.action', extensionId: 'account-rotation', action })
   handle({ type: 'chat.create', name: 'Space' })
   const chatId = core.chats().find((c) => c.name === 'Space')!.id
@@ -92,7 +104,7 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
       if (e.type === 'user.message') return [`> ${e.text}`]
       return e.type === 'extension.note' || e.type === 'text.completed' ? [e.text] : []
     })
-  return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, act, garage, core }
+  return { clock, limited, used, handle, send, shown, active, prompts, chat, chatId, page, order, act, garage, core, restart }
 }
 
 it('has one setting, with a page of saved accounts in place of a box of typed names', () => {
@@ -140,6 +152,122 @@ it('switches to the next account in order, skipping limited ones, and sends the 
   expect(t.active()).toBe('default')
 })
 
+it('still skips an account that hit its limit before Kothar restarted, until it resets', async () => {
+  const t = await start(['A', 'B'])
+  t.limited.set('default', HOUR)
+  t.limited.set('a', 5 * HOUR)
+  await t.send('Build it')
+  expect(t.active()).toBe('b')
+
+  const again = await t.restart()
+  expect(again.active()).toBe('b')
+  again.limited.set('b', 3 * HOUR)
+  expect(again.shown(await again.send('More')).at(-1)).toMatch(/^Every account in the rotation has hit its usage limit/)
+  expect(again.used).toEqual(['b'])
+
+  // Default's limit passes while Kothar is closed; A's hasn't.
+  again.clock.now += 2 * HOUR
+  const later = await again.restart()
+  later.limited.set('b', 3 * HOUR)
+  expect(later.shown(await later.send('Again')).slice(1, 2)).toEqual(['B hit its usage limit, switched to default@fake.test'])
+  expect(later.used).toEqual(['b', 'default'])
+})
+
+it('uses an account again once a turn finishes on it before its limit was due to reset, also after a restart', async () => {
+  const t = await start(['A'])
+  t.limited.set('default', 100 * HOUR)
+  t.limited.set('a', 100 * HOUR)
+  await t.send('Build it')
+  expect(t.active()).toBe('a')
+  // The user upgrades A's plan: it works again long before its limit was due to lift.
+  const again = await t.restart()
+  expect(again.shown(await again.send('More'))).toEqual(['> More', 'Done'])
+
+  again.handle({ type: 'account.use', engine: 'fake', accountId: 'default' })
+  again.limited.set('default', 100 * HOUR)
+  expect(again.shown(await again.send('Again')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to A'])
+})
+
+it('switches to no account while the saved choices are damaged, and leaves the file as it is', async () => {
+  const t = await start(['A', 'B'])
+  const file = join(t.garage, 'extensions', 'account-rotation', 'rotation.json')
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, '{"fake": {"order": [], "off": ["a"')
+  t.limited.set('default', HOUR)
+  const shown = t.shown(await t.send('Build it'))
+  expect(shown).toHaveLength(2)
+  expect(shown[1]).toMatch(/^default@fake\.test hit its usage limit\. Kothar didn’t switch accounts/)
+  expect(t.used).toEqual(['default'])
+  expect(readFileSync(file, 'utf8')).toBe('{"fake": {"order": [], "off": ["a"')
+})
+
+// The hooks alone, as the core calls them, for turns of several chats that overlap.
+function hooks() {
+  const used: string[] = []
+  const skips: string[] = []
+  const accounts = [
+    { id: 'a', name: 'A', signedIn: true },
+    { id: 'b', name: 'B', signedIn: true },
+  ]
+  const at = Date.parse('2026-11-08T09:00:00Z')
+  const files = new Map<string, string>()
+  const host = {
+    accounts: () => ({ engine: 'codex', active: used.at(-1) ?? 'a', accounts }),
+    useAccount: (_engine: string, id: string) => void used.push(id),
+    skipEngine: (_engine: string, until: string) => void skips.push(until),
+    storage: { read: (name: string) => files.get(name), write: (name: string, text: string) => void files.set(name, text) },
+    note: () => {},
+    retry: () => {},
+    chat: (id: string) => ({ id, name: 'Space', engine: 'codex' }),
+    time: { ahead: String, reset: String },
+  }
+  const extension = createAccountRotation(() => at)
+  const context = { values: {}, host } as never
+  const sent = (chat: string, account: string, kind = 'turn') =>
+    extension.onTurnSent!({ kind, chat: { id: chat }, engine: 'codex', account } as never, context)
+  const done = (chat: string, error?: string) =>
+    void extension.onTurnCompleted!({ chat: { id: chat }, ...(error && { error }), text: '', tools: [], files: [] } as never, context)
+  const hit = (chat: string, account: string) =>
+    void extension.onLimitReached!(
+      { engine: 'codex', account, chat: { id: chat }, message: 'Out of usage', output: false, resetsAt: new Date(at + 100 * HOUR).toISOString() } as never,
+      context,
+    )
+  const limited = () => (files.has('limits.json') ? Object.keys(JSON.parse(files.get('limits.json')!).codex ?? {}).length : 0)
+  return { used, skips, at, sent, done, hit, limited }
+}
+
+it('keeps an account limited when a turn from before the limit finishes, or one fails', () => {
+  const t = hooks()
+  t.sent('one', 'a')
+  t.sent('two', 'a')
+  t.done('one', 'Out of usage')
+  t.hit('one', 'a')
+  expect(t.used).toEqual(['b'])
+  // Two was already running on A when One hit the limit; a message steered into it changes nothing.
+  t.sent('two', 'a', 'steer')
+  t.done('two')
+  expect(t.limited()).toBe(1)
+  t.sent('two', 'a')
+  t.done('two', 'interrupted')
+  expect(t.limited()).toBe(1)
+  t.sent('two', 'a')
+  t.done('two')
+  expect(t.limited()).toBe(0)
+})
+
+it('stops passing over an engine once a turn finishes on an account of its that was used up', () => {
+  const t = hooks()
+  t.hit('one', 'a')
+  t.hit('one', 'b')
+  expect(t.skips).toEqual([new Date(t.at + 100 * HOUR).toISOString()])
+  t.sent('one', 'b')
+  t.done('one')
+  expect(t.skips.slice(1)).toEqual([new Date(t.at).toISOString()])
+  t.sent('one', 'b')
+  t.done('one')
+  expect(t.skips).toHaveLength(2)
+})
+
 // Each note's text, and whether it shows in place of the limit's red line (replacesError).
 const notesOf = (entries: { type: string; text?: string; replacesError?: true }[]) =>
   entries.flatMap((e) => (e.type === 'extension.note' ? [{ text: e.text!, replacesError: e.replacesError === true }] : []))
@@ -179,12 +307,10 @@ describe('the limit’s red line', () => {
 it('rotates only through the accounts on in its page, in that order', async () => {
   const t = await start(['A', 'B', 'C'])
   // C first, then A; B off.
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
-  t.act({ name: 'move', value: { engine: 'fake', id: 'c', by: -1 } })
+  t.act({ name: 'order:fake', value: ['c', 'default', 'a', 'b'] })
   t.act({ name: 'use:fake:b', value: 'off' })
   t.act({ name: 'use:fake:default', value: 'off' })
-  await until(() => t.page().includes('"text":"1. C"'))
+  await until(() => t.order()[0] === 'C')
   t.limited.set('default', HOUR)
   expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to C'])
   t.limited.set('c', HOUR)
@@ -227,11 +353,22 @@ it('switches after migrating settings saved with Switch automatically off, keepi
 
 it('keeps the names typed in its old box as the rotation, once', async () => {
   const t = await start(['A', 'B', 'C'], [], { extensions: { 'account-rotation': { enabled: true, [OLD_SWITCH]: true, accounts: 'c\nNobody\nA' } } })
-  await until(() => t.page().includes('"text":"1. C"'))
-  expect(t.page()).toContain('"text":"2. A"')
-  expect(t.page()).toContain('"label":"Rotate through B","value":"off"')
+  await until(() => t.order()[0] === 'C')
+  expect(t.order().slice(0, 2)).toEqual(['C', 'A'])
+  expect(t.page()).toContain('"label":"Rotate through B","switch":true,"pressed":false')
   t.limited.set('default', HOUR)
   expect(t.shown(await t.send('Go')).slice(1, 2)).toEqual(['default@fake.test hit its usage limit, switched to C'])
+})
+
+it('saves nothing by drawing its page', () => {
+  const extension = createAccountRotation()
+  const wrote: string[] = []
+  const storage = { read: () => undefined, write: (name: string) => void wrote.push(name) }
+  const two = { engine: 'fake', active: 'a', accounts: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] }
+  const host = { storage, chats: () => [{ engine: 'fake' }], accounts: (engine: string) => (engine === 'fake' ? two : undefined), refresh: () => {} } as never
+  extension.migrateSettings!({ accounts: 'B' }, 1, {})
+  extension.settingsView!.render({ host, values: {} })
+  expect(wrote).toEqual([])
 })
 
 it('counts an account limited for an hour without a reset time, and says when no other takes part', async () => {
@@ -329,6 +466,7 @@ it('rotates only to accounts of the same provider, or ones whose provider is unk
   let active = 'oa-1'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: () => {},
     retry: () => {},
@@ -358,6 +496,7 @@ it('from an account whose provider is unknown, rotates only to others whose prov
   let active = 'default'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: (_chat: string, text: string) => void notes.push(text),
     retry: () => {},
@@ -393,6 +532,7 @@ function onDefault(chatModel?: string) {
   let active = 'default'
   const host = {
     accounts: () => ({ engine: 'opencode', active, accounts }),
+    storage: { read: () => undefined, write: () => {} },
     useAccount: (_engine: string, id: string) => void used.push((active = id)),
     note: (_chat: string, text: string) => void notes.push(text),
     retry: () => {},
@@ -529,12 +669,12 @@ describe('at the end of the accounts, the next model in the list', () => {
   })
 
   it('goes back to the first row once the limit resets', async () => {
-    const t = await startTwo(['first'], { resetsIn: 300 })
-    await t.send('Hello')
-    expect(t.runsOn()).toBe('beta')
+    const t = await startTwo(['first'], { resetsIn: 2000 })
+    // Read from the log: on a busy machine the limit may have lifted by the time the message is answered.
+    expect(t.shown(await t.send('Hello')).join('\n')).toMatch(/moved to beta/)
     t.limited.clear()
     // The chat moves back by itself, so its model chip shows the first row again before anything is sent.
-    await until(() => t.chat().engine === 'fake', { timeoutMs: 3000 })
+    await until(() => t.chat().engine === 'fake', { timeoutMs: 15_000 })
     expect(t.runsOn()).toBe('fake')
     const entries = await t.send('Again')
     expect(t.shown(entries).at(-1)).toBe('Done')

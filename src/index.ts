@@ -1,4 +1,5 @@
 import type { Extension, ExtensionAccount, ExtensionHost } from '@kothar/extension-api'
+import { openLimits } from './limits.ts'
 import { adoptNames, engineName, readRotation, ringFor, rotationAction, rotationView } from './rotation.ts'
 
 // Sent when the turn had already done some of the work, so the new account picks up instead of starting over.
@@ -39,12 +40,12 @@ export function providerOf(model: string | undefined, accounts: ExtensionAccount
 }
 
 export function createAccountRotation(now = () => Date.now()): Extension {
-  // `${engine}\n${account}` → when its limit lifts, in ms.
-  const limitedUntil = new Map<string, number>()
-  const keyOf = (engine: string, account: string) => `${engine}\n${account}`
+  const limits = openLimits(now)
   // The old "Accounts to rotate through" box's names, read once as settings migrate, saved as the rotation once the
   // extension has its storage.
   let typedNames = ''
+  // The account each chat's running turn runs on, while its finishing fine would show that account has usage left.
+  const running = new Map<string, { engine: string; account: string }>()
   const adopt = (host: ExtensionHost) => {
     if (typedNames && adoptNames(host, typedNames)) typedNames = ''
   }
@@ -85,8 +86,22 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       adopt(host)
     },
     settingsView: {
-      render: ({ host }) => (adopt(host), rotationView(host)),
-      onAction: (action, { host }) => (adopt(host), rotationAction(host, action)),
+      // Drawing only reads: names not saved as a rotation yet show as the order they'll be saved in.
+      render: ({ host }) => rotationView(host, typedNames),
+      onAction: (action, { host }) => (adopt(host), rotationAction(host, action, now())),
+    },
+    onTurnSent({ kind, chat, engine, account }) {
+      if (kind !== 'turn') return
+      if (account === undefined) running.delete(chat.id)
+      else running.set(chat.id, { engine, account })
+    },
+    // A limit can lift early (a bigger plan, more usage bought, a reset): once a turn finishes fine on an account, it's
+    // no longer skipped, and nor is its engine.
+    onTurnCompleted({ chat, error }, { host }) {
+      const ran = running.get(chat.id)
+      running.delete(chat.id)
+      if (!ran || error !== undefined) return
+      if (limits.works(host, ran.engine, ran.account)) host.skipEngine?.(ran.engine, new Date(now()).toISOString())
     },
     // On, it reacts to every limit; turned off, Kothar doesn't call it and a limit stops the turn as without it.
     onLimitReached({ account: limitedId, ...limit }, { host, values }) {
@@ -118,8 +133,10 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       if (!saved || limitedId === undefined) return void moveOn(resetAt)
       // Narrowed for the closures below.
       const account = limitedId
-      limitedUntil.set(keyOf(limit.engine, account), resetAt)
-      const until = (account: ExtensionAccount) => limitedUntil.get(keyOf(limit.engine, account.id)) ?? 0
+      limits.limited(host, limit.engine, account, resetAt)
+      // Turns already running on it started before the limit, so their finishing says nothing about it.
+      for (const [id, ran] of running) if (ran.engine === limit.engine && ran.account === account) running.delete(id)
+      const until = (account: ExtensionAccount) => limits.until(host, limit.engine, account.id)
       const free = (account: ExtensionAccount) => until(account) <= at
       const nameOf = (id: string) => saved.accounts.find((a) => a.id === id)?.name ?? id
       // On engines with providers, only an account of the same provider can run the chat's model. One whose provider
@@ -129,7 +146,9 @@ export function createAccountRotation(now = () => Date.now()): Extension {
       const model = limit.model ?? host.chat(limit.chat.id)?.model
       const provider = saved.accounts.find((a) => a.id === account)?.provider ?? providerOf(model, saved.accounts)
       const runs = (a: ExtensionAccount) => a.id === account || !a.provider || a.provider === provider
-      const ring = ringFor(saved.accounts, readRotation(host)[limit.engine]).filter(runs)
+      // With the user's choices unknown, no account is moved to: it may be one they switched off.
+      const { rotation } = readRotation(host)
+      const ring = rotation ? ringFor(saved.accounts, rotation[limit.engine]).filter(runs) : []
 
       // Another chat may have switched already; then this one follows.
       const active = ring.find((a) => a.id === saved.active)
@@ -143,6 +162,9 @@ export function createAccountRotation(now = () => Date.now()): Extension {
         const first = Math.min(...[account, ...others.map((a) => a.id)].map((id) => until({ id, name: id })))
         if (moveOn(first)) return
         const limited = `${nameOf(account)} hit its usage limit`
+        if (!rotation) {
+          return host.note(chatId, `${limited}. Kothar didn’t switch accounts because your saved choices can’t be read. See Settings → Account switching.`)
+        }
         if (!others.length) return host.note(chatId, `${limited}, and there's no other account to switch to`)
         return host.note(
           chatId,

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+- Kothar now remembers which accounts hit their limit when you quit and open it again, so it no longer switches to one
+  that's still used up. Only the times are saved, never your logins or email addresses.
+- On its Settings page, a long account name no longer pushes the account's switch onto a second line. Drag accounts into
+  the order you want; with the keyboard, use ⌥↑ and ⌥↓.
+- If a limit lifts early, say because you upgraded your plan, the account is used again as soon as one turn finishes on
+  it. Before, it was skipped until the old reset time.
+- If the file with your choices is damaged, Kothar no longer switches to an account you may have turned off. The Settings
+  page says so, shows every account off for you to choose again, and keeps the damaged file under another name.
+
 ## 1.1.0
 
 - Turning the extension on is enough for it to switch accounts at a usage limit. The separate **Switch automatically**
