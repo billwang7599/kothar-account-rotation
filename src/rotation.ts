@@ -5,8 +5,6 @@ import type { ExtensionAccount, ExtensionAccounts, ExtensionHost, ExtensionView 
 
 export const ROTATION_FILE = 'rotation.json'
 const ACCOUNTS_LINK = 'kothar:settings/engines#section-accounts'
-// Engines with saved accounts that ship with Kothar; any other comes from the chats that run on it.
-const STOCK_ENGINES = ['claude-code', 'codex', 'opencode']
 const ENGINE_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
@@ -14,6 +12,9 @@ const ENGINE_NAMES: Record<string, string> = {
   pi: 'pi',
   antigravity: 'Antigravity',
 }
+// The engines above are always looked at, with or without a chat on them, so that damaged choices start again with every
+// one of their accounts off (allOff). Any other engine comes from the chats that run on it.
+const KNOWN_ENGINES = Object.keys(ENGINE_NAMES)
 export const engineName = (engine: string) => ENGINE_NAMES[engine] ?? engine
 
 // order: account ids, first tried first. off: ids left out of the rotation.
@@ -85,9 +86,9 @@ export function ordered(accounts: ExtensionAccount[], entry: EngineRotation | un
 export const ringFor = (accounts: ExtensionAccount[], entry: EngineRotation | undefined) =>
   ordered(accounts, entry).filter(({ account, on }) => on && account.signedIn !== false).map(({ account }) => account)
 
-// Every engine that has saved accounts: the stock ones and any a chat runs on.
+// Every engine that has saved accounts: the known ones and any a chat runs on.
 export function savedAccounts(host: Pick<ExtensionHost, 'accounts' | 'chats'>): ExtensionAccounts[] {
-  const engines = [...new Set([...STOCK_ENGINES, ...host.chats().map((chat) => chat.engine)])]
+  const engines = [...new Set([...KNOWN_ENGINES, ...host.chats().map((chat) => chat.engine)])]
   return engines.flatMap((engine) => {
     const saved = host.accounts(engine)
     return saved?.accounts.length ? [saved] : []

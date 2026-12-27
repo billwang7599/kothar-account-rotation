@@ -102,6 +102,14 @@ it('shows every account off when the saved choices are damaged, and sets the fil
   }
 })
 
+it('starts an engine no chat runs on with its accounts off too when the saved choices are damaged', () => {
+  const other: ExtensionAccounts = { engine: 'antigravity', active: 'p', accounts: [{ id: 'p', name: 'One login' }, { id: 'q', name: 'Other login' }] }
+  const { host, files } = hostWith([claude, other])
+  files.set(ROTATION_FILE, '{"antigravity": {"order": [], "off": ["q"')
+  rotationAction(host, { name: 'use:claude-code:work', value: 'on' })
+  expect(readRotation(host).rotation?.antigravity).toEqual({ order: ['p', 'q'], off: ['p', 'q'] })
+})
+
 it('never writes over a damaged file it couldn’t set aside', () => {
   const { host, files } = hostWith([claude])
   files.set(ROTATION_FILE, 'damaged')
