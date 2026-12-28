@@ -1,9 +1,9 @@
 {
   "id": "account-rotation",
   "name": "Account switching",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "author": "Kothar",
-  "description": "At a usage limit, a turn carries on on the engine’s next saved account, then on the next model in the chat’s list that runs on another engine. Turning it on is all it takes.",
+  "description": "At a usage limit, a turn moves to the engine’s next saved account, then to the next model in the chat’s list that runs on another engine. Turning it on is all it takes.",
   "api": 1,
   "uses": ["accounts","events","instructions","readChats","sendMessages","settings"]
 }

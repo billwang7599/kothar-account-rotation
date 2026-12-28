@@ -1,6 +1,7 @@
 // When each account's usage limit lifts, kept in the extension's storage (limits.json) so a restart doesn't forget it:
-// per engine, account → ISO time. Accounts are saved as a hash of their id, since an old account's id was made from the
-// name typed for it, often an email address; never a name, key or login.
+// per engine, account → ISO time, and ENGINE → ISO time once the engine as a whole is used up. Accounts are saved as a
+// hash of their id, since an old account's id was made from the name typed for it, often an email address; never a name,
+// key or login.
 import { createHash } from 'node:crypto'
 import type { ExtensionHost } from '@kothar/extension-api'
 
@@ -9,7 +10,10 @@ type Storage = Pick<ExtensionHost, 'storage'>
 // Per engine, by keyOf the account's id.
 type Limits = Map<string, Map<string, number>>
 
-const keyOf = (account: string) => createHash('sha256').update(account).digest('hex').slice(0, 16)
+// The whole engine's key beside its accounts', which are all 16 hex digits.
+const ENGINE = 'engine'
+const keyOf = (account: string | undefined) =>
+  account === undefined ? ENGINE : createHash('sha256').update(account).digest('hex').slice(0, 16)
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -64,13 +68,18 @@ export function openLimits(now: () => number) {
   }
 
   return {
-    /** When the account's limit lifts, in ms; 0 for one that isn't limited. */
-    until(host: Storage, engine: string, account: string) {
+    /** The engines with a limit noted, on an account or as a whole. */
+    engines(host: Storage) {
+      load(host)
+      return [...limits.keys()]
+    },
+    /** When the account's limit lifts (without one: the whole engine's), in ms; 0 for one that isn't limited. */
+    until(host: Storage, engine: string, account?: string) {
       load(host)
       return limits.get(engine)?.get(keyOf(account)) ?? 0
     },
-    /** Notes that the account is limited until then, and drops every time that has passed. */
-    limited(host: Storage, engine: string, account: string, until: number) {
+    /** Notes that the account (undefined: the whole engine) is limited until then, and drops every time that has passed. */
+    limited(host: Storage, engine: string, account: string | undefined, until: number) {
       load(host)
       const accounts = limits.get(engine) ?? new Map<string, number>()
       limits.set(engine, accounts.set(keyOf(account), until))
@@ -81,13 +90,14 @@ export function openLimits(now: () => number) {
       }
       save(host)
     },
-    /** Forgets the account's limit, since a turn just ran on it. True if it still counted as limited. */
-    works(host: Storage, engine: string, account: string) {
+    /** Forgets the account's limit, and the engine's with it, since a turn just ran on it. True if it still counted as limited. */
+    works(host: Storage, engine: string, account: string | undefined) {
       load(host)
       const accounts = limits.get(engine)
       const until = accounts?.get(keyOf(account))
       if (!accounts || until === undefined) return false
       accounts.delete(keyOf(account))
+      accounts.delete(ENGINE)
       if (!accounts.size) limits.delete(engine)
       save(host)
       return until > now()
