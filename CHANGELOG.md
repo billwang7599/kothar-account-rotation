@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- When every engine has hit its usage limit, a chat no longer moves back to one that's used up, only to fail there. It
+  says so once, with the first reset, and carries on then. Kothar remembers which engines are used up after a restart.
+- A turn that had already done some work is never started over when it moves twice.
+
 ## 1.2.0
 
 - Kothar now remembers which accounts hit their limit when you quit and open it again, so it no longer switches to one

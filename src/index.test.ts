@@ -6,10 +6,11 @@ import { createFakeAdapter, type FakeStep } from '@kothar/core/fake'
 import { startCore } from '@kothar/core/main'
 import type { Adapter, CoreMessage, SessionOptions } from '@kothar/core/shared'
 import { resetWords } from '@kothar/core/shared'
-import type { ExtensionAction } from '@kothar/extension-api'
+import type { Extension, ExtensionAction } from '@kothar/extension-api'
 import { sandboxingMachine } from '@kothar/core/test-machine'
 import rotation, { CONTINUE_PROMPT, createAccountRotation, MOVED_PROMPT, OLD_SWITCH, providerOf, UNKNOWN_RESET_MS } from './index.ts'
 import { until } from '@kothar/core/test-wait'
+import { createReconnect } from '@kothar/extensions/reconnect/index.ts'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -23,7 +24,7 @@ const replied: FakeStep[] = [{ type: 'text.completed', text: 'Done' }]
 // Accounts in `limited` run out of usage, resetting `resetsIn` ms from the extension's clock (undefined: the engine
 // doesn't say); the rest reply. `before` plays ahead of the limit on a limited account. settings: a settings.json to
 // start from. earlier: the main folder and clock of a Kothar that was closed (restart).
-async function start(names: string[], before: FakeStep[] = [], settings?: object, more: Adapter[] = [], earlier?: { garage: string; now: number }) {
+async function start(names: string[], before: FakeStep[] = [], settings?: object, more: Adapter[] = [], earlier?: { garage: string; now: number }, others: Extension[] = []) {
   const clock = { now: earlier?.now ?? Date.parse('2026-11-08T09:00:00Z') }
   const limited = new Map<string, number | undefined>()
   const accountOf = (options: SessionOptions) => (options.accountDir ? basename(options.accountDir) : 'default')
@@ -36,7 +37,7 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
     const resetsAt = resetsIn === undefined ? undefined : new Date(clock.now + resetsIn).toISOString()
     return [...before, { type: 'limit.reached', message: 'Out of usage', ...(resetsAt && { resetsAt }) }, ...replied]
   }
-  const extension = createAccountRotation(() => clock.now)
+  const extension = createAccountRotation(() => clock.now, { margin: 0, check: 20, tries: 8 })
   const garage = earlier?.garage ?? realpathSync(mkdtempSync(join(tmpdir(), 'kothar-rotation-')))
   if (settings) writeFileSync(join(garage, 'settings.json'), JSON.stringify(settings))
   // Key accounts saved the way an earlier Kothar did, each under an id of its own ('a' for A), with the name as its
@@ -59,7 +60,7 @@ async function start(names: string[], before: FakeStep[] = [], settings?: object
       return { ...session, prompt: (text, images) => (prompts.push(text), session.prompt(text, images)) }
     },
   }
-  const kothar = await startCore({ env, adapters: [fake, ...more], extensions: [extension], machine: sandboxingMachine })
+  const kothar = await startCore({ env, adapters: [fake, ...more], extensions: [...others, extension], machine: sandboxingMachine })
   let open = true
   const close = async () => {
     if (open) await kothar.close(true)
@@ -584,7 +585,7 @@ it('reads a provider only from a provider/model id that a saved account signs in
 
 describe('at the end of the accounts, the next model in the list', () => {
   // A second engine, "beta", that replies (or runs out too, with betaLimited), recording what it was prompted with.
-  async function startTwo(names: string[], { before = [] as FakeStep[], list = [] as string[], resetsIn = HOUR } = {}) {
+  async function startTwo(names: string[], { before = [] as FakeStep[], list = [] as string[], resetsIn = HOUR, others = [] as Extension[] } = {}) {
     const beta = { limited: false, prompts: [] as string[] }
     const betaScript = (): FakeStep[] =>
       beta.limited ? [{ type: 'limit.reached', message: 'Beta out of usage' }, ...replied] : [{ type: 'text.completed', text: 'Beta reply' }]
@@ -598,7 +599,7 @@ describe('at the end of the accounts, the next model in the list', () => {
         return { ...session, prompt: (text, images) => (beta.prompts.push(text), session.prompt(text, images)) }
       },
     }
-    const t = await start(names, before, undefined, [betaAdapter])
+    const t = await start(names, before, undefined, [betaAdapter], undefined, others)
     // The core and the extension share the real clock here, so skip times mean the same to both.
     t.clock.now = Date.now()
     for (const name of names) t.limited.set(name, resetsIn)
@@ -707,6 +708,33 @@ describe('at the end of the accounts, the next model in the list', () => {
     expect(t.shown(entries).at(-1)).toMatch(/^Every account in the rotation has hit its usage limit/)
     expect(t.beta.prompts).toEqual([])
     expect(t.runsOn()).toBe('fake')
+  })
+
+  it('doesn’t move back to the first engine when the next one runs out too', async () => {
+    const t = await startTwo(['first'])
+    await t.send('Hello')
+    expect(t.runsOn()).toBe('beta')
+    t.beta.limited = true
+    const ran = t.used.length
+    const entries = await t.send('Again')
+    expect(t.shown(entries)).toEqual(['> Again', expect.stringMatching(/^beta and fake have both hit their usage limits\. (beta|fake) resets first, /)])
+    expect(notesOf(entries)[0]).toMatchObject({ replacesError: true })
+    expect(t.used).toHaveLength(ran)
+    expect(t.beta.prompts).toHaveLength(2)
+  })
+
+  it('waits with Reconnect once both ran out, then carries the message on at the first reset', async () => {
+    const t = await startTwo([], { resetsIn: 2000, others: [createReconnect()] })
+    Object.defineProperty(t.clock, 'now', { get: () => Date.now() })
+    t.beta.limited = true
+    t.handle({ type: 'chat.send', chatId: t.chatId, text: 'Hello' })
+    await until(() => notesOf(t.chat().entries).some((n) => / have both hit their usage limits\. fake resets first/.test(n.text)))
+    t.limited.clear()
+    await until(() => t.chat().status === 'waiting')
+    // Beta's own limit lasts an hour; fake's is over in two seconds.
+    await until(() => t.chat().status === 'idle' && t.shown(t.chat().entries).at(-1) === 'Done', { timeoutMs: 15_000 })
+    expect(t.runsOn()).toBe('fake')
+    expect(t.beta.prompts).toHaveLength(1)
   })
 
   it('keeps a chat’s own pick on the used-up engine for after the reset', async () => {
