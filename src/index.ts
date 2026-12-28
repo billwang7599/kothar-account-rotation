@@ -38,6 +38,11 @@ export const PAST_RESET_MS = 60_000
 // clock at least every `check`: timers stop while a Mac sleeps. tries: how often in a row, so it can't go on for good.
 export const WAKE = { margin: 60_000, check: 60_000, tries: 8 }
 
+// Kothar's Reconnect holds a chat at its limit and shows when it goes on, by the engine that stopped it. This is how it
+// hears that the chat goes on sooner (host.use). Kothars before 0.6.2 don't have it: their line shows the later time.
+export const LIMIT_PAUSE = 'usage-limit-pause'
+export type LimitPause = { resumeBy(chatId: string, at: number): boolean }
+
 const LIST = new Intl.ListFormat('en-GB', { type: 'conjunction' })
 
 // The provider in a model id of the form `provider/model`, when it's one a saved account signs in to. Engines whose ids
@@ -142,7 +147,8 @@ export function createAccountRotation(now = () => Date.now(), wake = WAKE): Exte
   }
 
   // Nothing can run the chat, so it waits. Kothar carries it on when this limit resets; if another account or engine
-  // resets sooner, this does.
+  // resets sooner, this does, and Kothar's line shows that time. Kothar keeps the time too, so after a restart, or with
+  // this extension off, it carries the chat on then.
   const waitFor = (host: ExtensionHost, limit: Limit) => {
     const chatId = limit.chat.id
     unstick(chatId)
@@ -163,6 +169,7 @@ export function createAccountRotation(now = () => Date.now(), wake = WAKE): Exte
       }
     }
     arm()
+    host.use?.<LimitPause>(LIMIT_PAUSE)?.resumeBy(chatId, at + wake.margin)
   }
 
   // Carries a turn that hit its limit on wherever it can: the engine's next account, else the next engine. With nowhere
@@ -179,8 +186,8 @@ export function createAccountRotation(now = () => Date.now(), wake = WAKE): Exte
       const all = [...out].map((engine) => ({ name: engineName(engine), until: usedUntil(host, engine) || limit.resetAt }))
       const first = all.reduce((a, b) => (b.until < a.until ? b : a))
       const names = LIST.format(all.map((e) => e.name))
-      // Kothar's own bar gives only the last engine's reset, so the note says the chat goes on at this one.
-      const goesOn = (tries.get(chatId) ?? 0) < wake.tries ? ' This chat carries on then.' : ''
+      // Before Kothar 0.6.2 its own line gives only the last engine's reset, so the note says the chat goes on at this one (after wake.margin).
+      const goesOn = (tries.get(chatId) ?? 0) < wake.tries ? ' This chat carries on a minute later.' : ''
       const resets = `${first.name} resets first, ${host.time.reset(first.until, at)}.${goesOn}`
       wait(`${names} have ${all.length === 2 ? 'both' : 'all'} hit their usage limits. ${resets}`, PAST_LIMIT)
     }
