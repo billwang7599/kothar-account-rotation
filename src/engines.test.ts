@@ -94,7 +94,7 @@ it('says so once when every engine is used up, with the first reset, and moves t
   t.limits.set('codex:c', Date.now() + 5 * HOUR)
   t.send()
   expect(t.ran).toEqual(['codex:c'])
-  expect(t.notes).toEqual([{ text: 'Codex and Claude Code have both hit their usage limits. Claude Code resets first, at T+2h. This chat carries on then.', replaces: true }])
+  expect(t.notes).toEqual([{ text: 'Codex and Claude Code have both hit their usage limits. Claude Code resets first, at T+2h. This chat carries on a minute later.', replaces: true }])
 })
 
 it('still knows after a restart which engines are used up', () => {
@@ -106,7 +106,7 @@ it('still knows after a restart which engines are used up', () => {
   t.send()
   // Kothar itself forgot its skips, so Claude Code is tried once; nothing is passed on to Codex.
   expect(t.ran).toEqual(['claude-code'])
-  expect(t.texts()).toEqual(['Claude Code and Codex have both hit their usage limits. Claude Code resets first, at T+2h. This chat carries on then.'])
+  expect(t.texts()).toEqual(['Claude Code and Codex have both hit their usage limits. Claude Code resets first, at T+2h. This chat carries on a minute later.'])
 })
 
 it('tries each of several engines once, passing over the used-up ones to a free one', () => {
@@ -123,7 +123,7 @@ it('tries each of several engines once, passing over the used-up ones to a free 
   t.limits.set('opencode', Date.now() + 4 * HOUR)
   t.send()
   expect(t.ran).toEqual(['opencode'])
-  expect(t.texts()).toEqual(['OpenCode, Claude Code and Codex have all hit their usage limits. Codex resets first, at T+2h. This chat carries on then.'])
+  expect(t.texts()).toEqual(['OpenCode, Claude Code and Codex have all hit their usage limits. Codex resets first, at T+2h. This chat carries on a minute later.'])
 })
 
 it('moves back to an engine once its limit has reset', () => {
@@ -140,7 +140,7 @@ it('moves back to an engine once its limit has reset', () => {
   t.limits.delete('claude-code')
   t.limits.set('codex', Date.now() + 9 * HOUR)
   t.send()
-  expect(t.texts()).toEqual(['Codex and Claude Code have both hit their usage limits. Claude Code resets first, at T+3h. This chat carries on then.'])
+  expect(t.texts()).toEqual(['Codex and Claude Code have both hit their usage limits. Claude Code resets first, at T+3h. This chat carries on a minute later.'])
   t.clear()
   vi.advanceTimersByTime(HOUR + WAKE.margin)
   expect(t.ran).toEqual(['claude-code'])

@@ -8,7 +8,7 @@ import type { Adapter, CoreMessage, SessionOptions } from '@kothar/core/shared'
 import { resetWords } from '@kothar/core/shared'
 import type { Extension, ExtensionAction } from '@kothar/extension-api'
 import { sandboxingMachine } from '@kothar/core/test-machine'
-import rotation, { CONTINUE_PROMPT, createAccountRotation, MOVED_PROMPT, OLD_SWITCH, providerOf, UNKNOWN_RESET_MS } from './index.ts'
+import rotation, { CONTINUE_PROMPT, createAccountRotation, LIMIT_PAUSE, type LimitPause, MOVED_PROMPT, OLD_SWITCH, providerOf, UNKNOWN_RESET_MS } from './index.ts'
 import { until } from '@kothar/core/test-wait'
 import { createReconnect } from '@kothar/extensions/reconnect/index.ts'
 
@@ -735,6 +735,24 @@ describe('at the end of the accounts, the next model in the list', () => {
     await until(() => t.chat().status === 'idle' && t.shown(t.chat().entries).at(-1) === 'Done', { timeoutMs: 15_000 })
     expect(t.runsOn()).toBe('fake')
     expect(t.beta.prompts).toHaveLength(1)
+  })
+
+  it('tells Kothar’s pause when the chat goes on, so its line shows the first reset', async () => {
+    // Kothar's Reconnect provides this since 0.6.2; the other tests run without it, as on 0.6.0 and 0.6.1.
+    const told: [string, number][] = []
+    const pause: Extension = {
+      id: 'pause',
+      name: 'Pause',
+      description: '',
+      enabledByDefault: true,
+      provides: [LIMIT_PAUSE],
+      onStart: ({ host }) => host.provide(LIMIT_PAUSE, { resumeBy: (chatId, at) => told.push([chatId, at]) > 0 } satisfies LimitPause),
+    }
+    const t = await startTwo([], { resetsIn: HOUR / 2, others: [pause] })
+    t.beta.limited = true
+    const start = t.clock.now
+    await t.send('Hello')
+    expect(told).toEqual([[t.chatId, start + HOUR / 2]])
   })
 
   it('keeps a chat’s own pick on the used-up engine for after the reset', async () => {

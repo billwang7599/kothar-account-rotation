@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.2
+
+- When every account or engine is used up, the line above the message box now shows the same time as the note: the
+  first reset, when the chat really carries on. It does so after a restart too. This needs Kothar 0.6.2 or later; on
+  0.6.0 and 0.6.1 everything works as before.
+- The note says the chat carries on a minute after that reset, as it always has, rather than "then".
+
 ## 1.2.1
 
 - When every engine has hit its usage limit, a chat no longer moves back to one that's used up, only to fail there. It
